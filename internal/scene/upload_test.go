@@ -264,6 +264,9 @@ func TestUploadCancelledBeforeTheBodyWasSentCouldNotReach(t *testing.T) {
 	fake := fakegateway.New(t)
 	plan := finalizedPlan(t, "scene-glb", "S")
 	stall := &stallingReader{started: make(chan struct{}), released: make(chan struct{})}
+	// The released reader never ends. The planned size is far more than it
+	// yields before the transport sees the cancellation.
+	plan.Parts[0].Size = 1 << 30
 	plan.Parts[0].Open = func() (io.ReadCloser, error) { return stall, nil }
 	log, _ := testLogger()
 	ctx, cancel := context.WithCancel(context.Background())
