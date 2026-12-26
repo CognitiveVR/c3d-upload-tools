@@ -18,6 +18,10 @@ BeforeAll {
     Set-StrictMode -Version 3.0
     $script:VerboseMode = $false
 
+    # .NET sends localhost requests to a configured http_proxy unless told otherwise.
+    $originalProxy = [System.Net.WebRequest]::DefaultWebProxy
+    [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+
     function Get-FreePort {
         $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
         $probe.Start()
@@ -75,6 +79,9 @@ BeforeAll {
     # Reasons differ from the standard phrases to show they come from the status line.
     $accented = 'caf' + [char]0xE9
     $longBody = 'x' * 2500
+    $sceneId = '70c4f65a-fbe8-4ad5-8d1c-7670798969e9'
+    $missingSceneId = '11111111-1111-4111-8111-111111111111'
+    $brokenSceneId = '22222222-2222-4222-8222-222222222222'
     $server = Start-FixtureServer -Routes @{
         '/ok'           = @{ Status = 200; Reason = 'OK'; Body = "{`"name`":`"$accented`"}" }
         '/created'      = @{ Status = 201; Reason = 'Fixture Created'; Body = 'new-id' }
@@ -83,13 +90,20 @@ BeforeAll {
         '/broken'       = @{ Status = 500; Reason = 'Fixture Broken'; Body = 'stack trace' }
         '/unavailable'  = @{ Status = 503; Reason = 'Fixture Unavailable'; Body = '' }
         '/silent'       = @{ NoResponse = $true }
-        '/scenes/70c4f65a-fbe8-4ad5-8d1c-7670798969e9'  = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":12,"versionNumber":2},{"id":11,"versionNumber":1}]}' }
-        '/versions/12/objects'                          = @{ Status = 200; Reason = 'OK'; Body = '[{"sdkId":"a","meshName":"box","name":"Box"},{"sdkId":"b","meshName":"cup","name":"Cup"}]' }
-        '/objects/70c4f65a-fbe8-4ad5-8d1c-7670798969e9' = @{ Status = 400; Reason = 'Fixture Rejected'; Body = 'manifest rejected' }
+
+        # The latest version of the scene has the lower id.
+        "/dev/scenes/$sceneId"         = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":11,"versionNumber":2},{"id":12,"versionNumber":1}]}' }
+        '/dev/versions/11/objects'     = @{ Status = 200; Reason = 'OK'; Body = '[{"sdkId":"a","meshName":"box","name":"Box"},{"sdkId":"b","meshName":"cup","name":"Cup"}]' }
+        "/dev/scenes/$missingSceneId"  = @{ Status = 404; Reason = 'Fixture Missing'; Body = '{"error":"no scene"}' }
+        "/dev/scenes/$brokenSceneId"   = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":13,"versionNumber":1}]}' }
+        '/dev/versions/13/objects'     = @{ Status = 500; Reason = 'Fixture Broken'; Body = '{"error":"no objects"}' }
+        "/dev/objects/$sceneId"        = @{ Status = 201; Reason = 'Fixture Created'; Body = '' }
+        "/dev/objects/$brokenSceneId"  = @{ Status = 400; Reason = 'Fixture Rejected'; Body = 'manifest rejected' }
     }
 }
 
 AfterAll {
+    [System.Net.WebRequest]::DefaultWebProxy = $originalProxy
     if ($server) {
         $server.Listener.Close()
         $server.Worker.Dispose()
@@ -233,7 +247,7 @@ Describe 'Invoke-C3DApiRequest over <Transport>' -ForEach @(
             [System.IO.File]::WriteAllBytes($upload, [byte[]](0..255))
             $payload = @{ FormData = @{ 'scene.bin' = $upload } }
         } else {
-            $payload = @{ Body = '{}' }
+            $payload = @{ Body = '{"a":1}' }
         }
     }
 
@@ -251,8 +265,36 @@ Describe 'Invoke-C3DApiRequest over <Transport>' -ForEach @(
         $result.StatusCode | Should -Be 200
         $result.Body | Should -BeExactly "{`"name`":`"$accented`"}"
         $result.Error | Should -BeNullOrEmpty
-        $server.Requests[0].UserAgent | Should -BeExactly 'C3DUploadTools-PowerShell/1.0'
-        $server.Requests[0].ContentType -like 'multipart/form-data*' | Should -Be $Multipart
+    }
+
+    It 'sends the method, key, headers and payload' {
+        $null = Invoke-C3DApiRequest -Uri "$($server.BaseUri)/ok" -Method PUT -ApiKey 'fixture-key' -Headers @{ 'X-Fixture' = 'custom-value' } @payload
+
+        $sent = $server.Requests[0]
+        $sent.Method | Should -BeExactly 'PUT'
+        $sent.Authorization | Should -BeExactly 'APIKEY:DEVELOPER fixture-key'
+        $sent.UserAgent | Should -BeExactly 'C3DUploadTools-PowerShell/1.0'
+        $sent.Custom | Should -BeExactly 'custom-value'
+
+        # Latin-1 maps each byte to one character, so file bytes compare as text.
+        $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+        $body = $latin1.GetString($sent.Body)
+        if ($Multipart) {
+            $sent.ContentType | Should -Match '^multipart/form-data; boundary=(\S+)$'
+            $boundary = $sent.ContentType -replace '^.*boundary=', ''
+            $body | Should -BeExactly (@(
+                "--$boundary"
+                'Content-Disposition: form-data; name="scene.bin"; filename="scene.bin"'
+                'Content-Type: application/octet-stream'
+                ''
+                $latin1.GetString([byte[]](0..255))
+                "--$boundary--"
+                ''
+            ) -join "`r`n")
+        } else {
+            $sent.ContentType | Should -BeExactly 'application/json'
+            $body | Should -BeExactly '{"a":1}'
+        }
     }
 
     It 'maps an HTTP error to a failure that keeps the body and reason' {
@@ -274,21 +316,35 @@ Describe 'Invoke-C3DApiRequest over <Transport>' -ForEach @(
     }
 }
 
-Describe 'Cmdlets that read the response body' {
+Describe 'Invoke-C3DApiRequest timeout' {
+    It 'passes TimeoutSeconds on' {
+        Mock Write-C3DLog { }
+        Mock Write-Progress { }
+        $timer = [System.Diagnostics.Stopwatch]::StartNew()
+        $result = Invoke-C3DApiRequest -Uri "$($server.BaseUri)/silent" -ApiKey 'fixture-key' -TimeoutSeconds 1
+        $result.Success | Should -BeFalse
+        $timer.Elapsed.TotalSeconds | Should -BeLessThan 30
+    }
+}
+
+Describe 'Cmdlets over the HTTP layer' {
     BeforeAll {
+        $originalKey = $env:C3D_DEVELOPER_API_KEY
+        $env:C3D_DEVELOPER_API_KEY = 'offline-test-key-not-a-real-key'
+        Push-Location $TestDrive
+
         . "$PSScriptRoot/../Private/Validation/Test-C3DApiKey.ps1"
         . "$PSScriptRoot/../Private/Validation/Test-C3DUuidFormat.ps1"
         . "$PSScriptRoot/../Private/Validation/Test-C3DFileSystem.ps1"
         . "$PSScriptRoot/../Public/Get-C3DObjects.ps1"
         . "$PSScriptRoot/../Public/Upload-C3DObjectManifest.ps1"
         # Replaces the real function, which is never loaded, so no gateway URL can be built.
-        function Get-C3DApiUrl { param($Environment, $Endpoint) "$($server.BaseUri)/$Endpoint" }
+        function Get-C3DApiUrl { param($Environment, $Endpoint) "$($server.BaseUri)/$Environment/$Endpoint" }
 
-        $sceneId = '70c4f65a-fbe8-4ad5-8d1c-7670798969e9'
-        $originalKey = $env:C3D_DEVELOPER_API_KEY
-        $env:C3D_DEVELOPER_API_KEY = 'offline-test-key-not-a-real-key'
-        Set-Content -Path (Join-Path $TestDrive "${sceneId}_object_manifest.json") -Value '{"objects":[]}'
-        Push-Location $TestDrive
+        $manifest = '{"objects":[{"id":"a","mesh":"box"}]}'
+        foreach ($id in $sceneId, $brokenSceneId) {
+            Set-Content -Path "${id}_object_manifest.json" -Value $manifest -NoNewline
+        }
     }
 
     AfterAll {
@@ -297,18 +353,43 @@ Describe 'Cmdlets that read the response body' {
     }
 
     BeforeEach {
+        $server.Requests.Clear()
         Mock Write-C3DLog { }
         Mock Write-Progress { }
         Mock Write-Host { }
     }
 
-    It 'Get-C3DObjects returns the objects of the latest version' {
+    It 'Get-C3DObjects reads the objects of the latest version' {
         $objects = @(Get-C3DObjects -SceneId $sceneId -Environment dev | ForEach-Object { $_ })
+
         $objects.name | Should -Be @('Box', 'Cup')
+        $server.Requests.Method | Should -Be @('GET', 'GET')
+        $server.Requests.Path | Should -Be @("/dev/scenes/$sceneId", '/dev/versions/11/objects')
+        $server.Requests.Authorization | Should -Be (@('APIKEY:DEVELOPER offline-test-key-not-a-real-key') * 2)
+    }
+
+    It 'Get-C3DObjects reports the status and body when <Failing> fails' -ForEach @(
+        @{ Failing = 'the scene request'; SceneVariable = 'missingSceneId'; Expected = '*HTTP 404: {"error":"no scene"}*' }
+        @{ Failing = 'the objects request'; SceneVariable = 'brokenSceneId'; Expected = '*HTTP 500: {"error":"no objects"}*' }
+    ) {
+        $id = Get-Variable -Name $SceneVariable -ValueOnly
+        { Get-C3DObjects -SceneId $id -Environment dev } | Should -Throw $Expected
+    }
+
+    It 'Upload-C3DObjectManifest posts the manifest file' {
+        $result = Upload-C3DObjectManifest -SceneId $sceneId -Environment dev
+
+        $result.Success | Should -BeTrue
+        $server.Requests.Count | Should -Be 1
+        $sent = $server.Requests[0]
+        $sent.Method | Should -BeExactly 'POST'
+        $sent.Path | Should -BeExactly "/dev/objects/$sceneId"
+        $sent.Authorization | Should -BeExactly 'APIKEY:DEVELOPER offline-test-key-not-a-real-key'
+        [System.Text.Encoding]::UTF8.GetString($sent.Body) | Should -BeExactly $manifest
     }
 
     It 'Upload-C3DObjectManifest reports the body of a rejected upload' {
-        { Upload-C3DObjectManifest -SceneId $sceneId -Environment dev } | Should -Throw '*HTTP 400: manifest rejected*'
+        { Upload-C3DObjectManifest -SceneId $brokenSceneId -Environment dev } | Should -Throw '*HTTP 400: manifest rejected*'
     }
 }
 
