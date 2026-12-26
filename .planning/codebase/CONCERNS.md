@@ -248,7 +248,9 @@ None. A repo-wide grep across all `.sh`, `.ps1`, `.psm1`, `.psd1` files turned u
 
 These items surfaced during PR review of #10-#14 (post-snapshot) and are tracked for follow-up. Listed here so the audit trail covers everything in flight at the 2026-05-12 mark.
 
-🎫 **Bash `log_*` helpers write to stdout, mixing with script output** — [SDK-499](https://linear.app/cognitive3d/issue/SDK-499/). All four `log_*` helpers in `upload-utils.sh` use `echo` without `>&2`, so `./list-objects.sh ... | jq` fails on the diagnostic lines and `./script ... > out.json` writes ANSI-coded logs into the file. PR #14 partially mitigated by demoting `validate_api_key`'s success-case to `log_debug`. SDK-499 (2 points) covers the full structural fix. **Update 2026-12-25:** Done. All four helpers write to stderr, and stdout carries only the result.
+🎫 **Bash `log_*` helpers write to stdout, mixing with script output** — [SDK-499](https://linear.app/cognitive3d/issue/SDK-499/). All four `log_*` helpers in `upload-utils.sh` use `echo` without `>&2`, so `./list-objects.sh ... | jq` fails on the diagnostic lines and `./script ... > out.json` writes ANSI-coded logs into the file. PR #14 partially mitigated by demoting `validate_api_key`'s success-case to `log_debug`. SDK-499 (2 points) covers the full structural fix.
+
+> **Update 2026-12-25:** the bash `log_*` entry above is done. All four helpers write to stderr, and stdout carries only the result.
 
 🎫 **psm1/psd1 export contract relies on intersection** — [SDK-497](https://linear.app/cognitive3d/issue/SDK-497/). `C3DUploadTools.psm1` exports every `.ps1` in `Public/` then relies on `FunctionsToExport` in the manifest to filter back out unwanted ones (e.g., `Test-C3DUploads`). Brittle: importing the psm1 directly bypasses the filter. Future placeholder files in `Public/` auto-export unless excluded explicitly in psd1. SDK-497 (2 points) covers either moving placeholders to `Private/` or making the psm1 export list explicit.
 
