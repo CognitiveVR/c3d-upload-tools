@@ -111,11 +111,38 @@ jobs:
       - name: Run cspell
         run: npx --yes cspell@10.4.0 --config cspell.json --no-progress '**/*.md'
 
+  # Windows PowerShell 5.1 runs on .NET Framework, whose HTTP classes differ from PowerShell 7's.
+  pester:
+    name: Pester (${{ matrix.os }}, ${{ matrix.shell }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            shell: pwsh
+          - os: windows-latest
+            shell: pwsh
+          - os: windows-latest
+            shell: powershell
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Pester
+        run: Install-Module Pester -RequiredVersion 5.9.2 -Force -SkipPublisherCheck -Scope CurrentUser
+
+      - name: Run Pester
+        run: ./C3DUploadTools/Tests/test-pester.ps1
+
   # Single stable context for branch protection to require.
   ci:
     name: CI
     runs-on: ubuntu-latest
-    needs: [test, lint, govulncheck, markdownlint, cspell]
+    needs: [test, lint, govulncheck, markdownlint, cspell, pester]
     if: always()
     steps:
       - name: Check dependency results
