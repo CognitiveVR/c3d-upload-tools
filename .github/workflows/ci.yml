@@ -125,16 +125,17 @@ jobs:
             shell: pwsh
           - os: windows-latest
             shell: powershell
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Pester
-        shell: ${{ matrix.shell }}
         run: Install-Module Pester -RequiredVersion 5.9.2 -Force -SkipPublisherCheck -Scope CurrentUser
 
       - name: Run Pester
-        shell: ${{ matrix.shell }}
         run: |
           Import-Module Pester -RequiredVersion 5.9.2
           $config = New-PesterConfiguration

@@ -2,8 +2,8 @@
 
 <#
 .SYNOPSIS
-    Offline Pester tests for Send-C3DHttpRequest, ConvertTo-C3DApiResponse and the
-    Invoke-C3DApiRequest chain over them. Requests go to an HttpListener on localhost,
+    Offline Pester tests for Send-C3DHttpRequest, ConvertTo-C3DApiResponse, the
+    Invoke-C3DApiRequest chain over them and the cmdlets that read its result. Requests go to an HttpListener on localhost,
     so real headers, bodies and status lines cross a socket and nothing leaves the machine.
     Kept ASCII-only so Windows PowerShell 5.1 parses it without a BOM.
 #>
@@ -83,6 +83,9 @@ BeforeAll {
         '/broken'       = @{ Status = 500; Reason = 'Fixture Broken'; Body = 'stack trace' }
         '/unavailable'  = @{ Status = 503; Reason = 'Fixture Unavailable'; Body = '' }
         '/silent'       = @{ NoResponse = $true }
+        '/scenes/70c4f65a-fbe8-4ad5-8d1c-7670798969e9'  = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":12,"versionNumber":2},{"id":11,"versionNumber":1}]}' }
+        '/versions/12/objects'                          = @{ Status = 200; Reason = 'OK'; Body = '[{"sdkId":"a","meshName":"box","name":"Box"},{"sdkId":"b","meshName":"cup","name":"Cup"}]' }
+        '/objects/70c4f65a-fbe8-4ad5-8d1c-7670798969e9' = @{ Status = 400; Reason = 'Fixture Rejected'; Body = 'manifest rejected' }
     }
 }
 
@@ -268,6 +271,44 @@ Describe 'Invoke-C3DApiRequest over <Transport>' -ForEach @(
         $result.StatusCode | Should -BeNullOrEmpty
         $result.Body | Should -BeNullOrEmpty
         $result.Error | Should -Match 'refused|unable to connect'
+    }
+}
+
+Describe 'Cmdlets that read the response body' {
+    BeforeAll {
+        . "$PSScriptRoot/../Private/Validation/Test-C3DApiKey.ps1"
+        . "$PSScriptRoot/../Private/Validation/Test-C3DUuidFormat.ps1"
+        . "$PSScriptRoot/../Private/Validation/Test-C3DFileSystem.ps1"
+        . "$PSScriptRoot/../Public/Get-C3DObjects.ps1"
+        . "$PSScriptRoot/../Public/Upload-C3DObjectManifest.ps1"
+        # Replaces the real function, which is never loaded, so no gateway URL can be built.
+        function Get-C3DApiUrl { param($Environment, $Endpoint) "$($server.BaseUri)/$Endpoint" }
+
+        $sceneId = '70c4f65a-fbe8-4ad5-8d1c-7670798969e9'
+        $originalKey = $env:C3D_DEVELOPER_API_KEY
+        $env:C3D_DEVELOPER_API_KEY = 'offline-test-key-not-a-real-key'
+        Set-Content -Path (Join-Path $TestDrive "${sceneId}_object_manifest.json") -Value '{"objects":[]}'
+        Push-Location $TestDrive
+    }
+
+    AfterAll {
+        Pop-Location
+        $env:C3D_DEVELOPER_API_KEY = $originalKey
+    }
+
+    BeforeEach {
+        Mock Write-C3DLog { }
+        Mock Write-Progress { }
+        Mock Write-Host { }
+    }
+
+    It 'Get-C3DObjects returns the objects of the latest version' {
+        $objects = @(Get-C3DObjects -SceneId $sceneId -Environment dev | ForEach-Object { $_ })
+        $objects.name | Should -Be @('Box', 'Cup')
+    }
+
+    It 'Upload-C3DObjectManifest reports the body of a rejected upload' {
+        { Upload-C3DObjectManifest -SceneId $sceneId -Environment dev } | Should -Throw '*HTTP 400: manifest rejected*'
     }
 }
 
