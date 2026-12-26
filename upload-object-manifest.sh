@@ -74,7 +74,7 @@ main() {
         ;;
       *)
         log_error "Unknown argument: $1"
-        echo "Usage: $0 --scene_id <scene_id> --env <prod|dev> [--verbose] [--dry_run]"
+        echo "Usage: $0 --scene_id <scene_id> --env <prod|dev> [--verbose] [--dry_run]" >&2
         exit 1
         ;;
     esac
@@ -91,8 +91,8 @@ main() {
   # Validate required arguments
   if [[ -z "$SCENE_ID" ]]; then
     log_error "Missing required argument: --scene_id (not provided as parameter or C3D_SCENE_ID environment variable)"
-    echo "Usage: $0 [--scene_id <scene_id>] --env <prod|dev> [--verbose] [--dry_run]"
-    echo "       Set C3D_SCENE_ID environment variable to avoid --scene_id parameter"
+    echo "Usage: $0 [--scene_id <scene_id>] --env <prod|dev> [--verbose] [--dry_run]" >&2
+    echo "       Set C3D_SCENE_ID environment variable to avoid --scene_id parameter" >&2
     exit 1
   fi
 
@@ -121,7 +121,7 @@ main() {
     log_error "Manifest upload requires valid scene version"
     exit 1
   fi
-  echo ""
+  echo "" >&2
 
   # Set API URL and JSON file
   local ENDPOINT
@@ -144,7 +144,7 @@ main() {
   # Execute POST Request
   if [[ "$DRY_RUN" = true ]]; then
     log_info "DRY RUN - Would execute this curl command:"
-    echo "curl -s -w '\\n%{http_code}' -X POST '$ENDPOINT' \\"
+    echo "curl --silent --show-error -w '\\n%{http_code}' -X POST '$ENDPOINT' \\"
     echo "  -H 'Content-Type: application/json' \\"
     echo "  -H 'Authorization: APIKEY:DEVELOPER [REDACTED]' \\"
     echo "  --data-binary '@$MANIFEST_FILE'"
@@ -162,7 +162,8 @@ main() {
   
   local upload_start_time=$(date +%s)
   local RESPONSE
-  RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$ENDPOINT" \
+  # --show-error keeps curl quiet on success but surfaces transport-level failures.
+  RESPONSE=$(curl --silent --show-error -w "\n%{http_code}" -X POST "$ENDPOINT" \
     -H "Content-Type: application/json" \
     -H "Authorization: APIKEY:DEVELOPER $C3D_DEVELOPER_API_KEY" \
     --data-binary "@$MANIFEST_FILE")

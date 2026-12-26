@@ -142,20 +142,20 @@ EOF
   # Validate required arguments
   if [[ -z "$SCENE_ID" ]]; then
     log_error "Missing required argument: --scene_id (not provided as parameter or C3D_SCENE_ID environment variable)"
-    echo "Usage: $0 [--scene_id <scene_id>] --object_filename <object_filename> --object_dir <object_directory> [--object_id <object_id>] [--env <prod|dev>] [--verbose] [--dry_run]"
-    echo "       Set C3D_SCENE_ID environment variable to avoid --scene_id parameter"
+    echo "Usage: $0 [--scene_id <scene_id>] --object_filename <object_filename> --object_dir <object_directory> [--object_id <object_id>] [--env <prod|dev>] [--verbose] [--dry_run]" >&2
+    echo "       Set C3D_SCENE_ID environment variable to avoid --scene_id parameter" >&2
     exit 1
   fi
 
   if [[ -z "$OBJECT_FILENAME" ]]; then
     log_error "Missing required argument: --object_filename"
-    echo "Usage: $0 --scene_id <scene_id> --object_filename <object_filename> --object_dir <object_directory> [--object_id <object_id>] [--env <prod|dev>] [--verbose] [--dry_run]"
+    echo "Usage: $0 --scene_id <scene_id> --object_filename <object_filename> --object_dir <object_directory> [--object_id <object_id>] [--env <prod|dev>] [--verbose] [--dry_run]" >&2
     exit 1
   fi
 
   if [[ -z "$OBJECT_DIRECTORY" ]]; then
     log_error "Missing required argument: --object_dir"
-    echo "Usage: $0 --scene_id <scene_id> --object_filename <object_filename> --object_dir <object_directory> [--object_id <object_id>] [--env <prod|dev>] [--verbose] [--dry_run]"
+    echo "Usage: $0 --scene_id <scene_id> --object_filename <object_filename> --object_dir <object_directory> [--object_id <object_id>] [--env <prod|dev>] [--verbose] [--dry_run]" >&2
     exit 1
   fi
 
@@ -223,7 +223,7 @@ EOF
     log_error "Object upload requires valid scene version"
     exit 1
   fi
-  echo ""
+  echo "" >&2
 
   # Pick the object model (<filename>.glb, or <filename>.gltf + <filename>.bin)
   resolve_model_files "$OBJECT_DIRECTORY" "$OBJECT_FILENAME" named || exit 1
@@ -272,7 +272,8 @@ EOF
   log_debug "Using API key from environment variable"
 
   # Build curl command array
-  local CURL_CMD=(curl --silent --write-out "\n%{http_code}" --location --globoff "$UPLOAD_URL" \
+  # --show-error keeps curl quiet on success but surfaces transport-level failures.
+  local CURL_CMD=(curl --silent --show-error --write-out "\n%{http_code}" --location --globoff "$UPLOAD_URL" \
     --header "Authorization: APIKEY:DEVELOPER $C3D_DEVELOPER_API_KEY" \
     --form "cvr_object_thumbnail.png=@$THUMBNAIL_FILE" \
     "${MODEL_FORMS[@]}")
@@ -378,7 +379,7 @@ EOF
   log_info "💡 TIP: Manifest file updated but NOT uploaded yet"
   log_info "   After uploading all objects, run:"
   log_info "   ./upload-object-manifest.sh --scene_id \"$SCENE_ID\" --env \"$ENVIRONMENT\""
-  echo ""
+  echo "" >&2
 
   # Calculate and log total execution time
   log_execution_time "$start_time" "Object upload process"

@@ -70,6 +70,7 @@ The release pipeline is `.goreleaser.yml` plus `.github/workflows/`. The plan an
 The bash scripts (`upload-scene.sh`, `upload-object.sh`, `upload-object-manifest.sh`, `list-objects.sh`, `upload-utils.sh`) and the PowerShell module (`C3DUploadTools/`) print a deprecation banner and are removed in 3.0. Fix only critical bugs in them.
 
 - `bash test-scripts/test-model-files.sh`: offline tests of the model-file rule
+- `bash test-scripts/test-output-streams.sh`: offline tests that stdout carries only the result, logs go to stderr, and a failed connection shows curl's error; uses a fake `curl`
 - `bash test-scripts/test-all.sh <scene_id> <env>`: end-to-end script tests against a real gateway; needs the ignored sample model directories present locally
 - `pwsh -File C3DUploadTools/Tests/test-module-structure.ps1`: PowerShell module structure check
 - `pwsh -File C3DUploadTools/Tests/test-model-files.ps1`: PowerShell model-file rule tests

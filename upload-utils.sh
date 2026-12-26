@@ -17,11 +17,11 @@ COLOR_WARN="\033[1;33m"
 COLOR_ERROR="\033[1;31m"
 COLOR_DEBUG="\033[0;36m"
 
-# Logging helpers with timestamps (using upload-scene.sh pattern)
-log_info()  { echo -e "${COLOR_INFO}[$(date '+%Y-%m-%d %H:%M:%S')] [INFO] $1${COLOR_RESET}"; }
-log_warn()  { echo -e "${COLOR_WARN}[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] $1${COLOR_RESET}"; }
-log_error() { echo -e "${COLOR_ERROR}[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] $1${COLOR_RESET}"; }
-log_debug() { if [ "${VERBOSE:-false}" = true ]; then echo -e "${COLOR_DEBUG}[$(date '+%Y-%m-%d %H:%M:%S')] [DEBUG] $1${COLOR_RESET}"; fi; }
+# Logging helpers with timestamps. They write to stderr: stdout carries only a script's result.
+log_info()  { echo -e "${COLOR_INFO}[$(date '+%Y-%m-%d %H:%M:%S')] [INFO] $1${COLOR_RESET}" >&2; }
+log_warn()  { echo -e "${COLOR_WARN}[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] $1${COLOR_RESET}" >&2; }
+log_error() { echo -e "${COLOR_ERROR}[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] $1${COLOR_RESET}" >&2; }
+log_debug() { if [ "${VERBOSE:-false}" = true ]; then echo -e "${COLOR_DEBUG}[$(date '+%Y-%m-%d %H:%M:%S')] [DEBUG] $1${COLOR_RESET}" >&2; fi; }
 
 # Backward compatibility alias
 log_verbose() { 
@@ -131,7 +131,8 @@ get_scene_version() {
 
   log_debug "Checking current scene version: GET $version_url"
 
-  local response=$(curl --silent --write-out "\n%{http_code}" \
+  # --show-error keeps curl quiet on success but surfaces transport-level failures.
+  local response=$(curl --silent --show-error --write-out "\n%{http_code}" \
     --header "Authorization: APIKEY:DEVELOPER ${C3D_DEVELOPER_API_KEY}" \
     "$version_url")
 
@@ -208,7 +209,8 @@ parse_http_response() {
   HTTP_STATUS=$(echo "$response" | tail -n1)
 }
 
-# Handle HTTP errors with specific guidance (using upload-scene.sh patterns)
+# Handle HTTP errors with specific guidance (using upload-scene.sh patterns).
+# Everything it prints, the server's error body included, goes to stderr.
 handle_http_error() {
   local status="$1"
   local body="$2"
@@ -267,7 +269,7 @@ handle_http_error() {
   esac
   
   exit 1
-}
+} >&2
 
 # Log execution time
 log_execution_time() {
@@ -466,7 +468,7 @@ upload_screenshot() {
   # Upload screenshot using multipart/form-data
   local upload_start_time=$(date +%s)
   local response
-  response=$(curl --silent --write-out "\n%{http_code}" \
+  response=$(curl --silent --show-error --write-out "\n%{http_code}" \
     --location "$screenshot_url" \
     --header "Authorization: APIKEY:DEVELOPER ${C3D_DEVELOPER_API_KEY}" \
     --form "screenshot=@$screenshot_file")
