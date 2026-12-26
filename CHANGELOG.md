@@ -9,6 +9,13 @@ All notable changes to this project are documented in this file. The format foll
 
 - The GitHub release page shows the install lines and the changelog section for the tag instead of
   a generated commit list, and a tag without changelog entries fails the release.
+- The legacy bash scripts write logs, usage errors and server error details to stderr, so stdout
+  carries only the result: `./list-objects.sh ... | jq` works. A caller that read log lines from
+  stdout needs `2>&1`.
+
+### Fixed
+
+- The legacy bash scripts show curl's own error when a connection fails (DNS, TLS, refused).
 
 ## [2.0.0] - 2026-11-27
 

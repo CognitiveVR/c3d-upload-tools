@@ -8,7 +8,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/upload-utils.sh"
 
-log_warn "This script is deprecated and will be removed in c3d-upload-tools 3.0. Use the cognitive3d-cli-upload binary; see docs/migration-2.0.md." >&2
+log_warn "This script is deprecated and will be removed in c3d-upload-tools 3.0. Use the cognitive3d-cli-upload binary; see docs/migration-2.0.md."
 
 # Load environment variables from .env file (if present)
 load_env_file
@@ -53,7 +53,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       log_error "Unknown option: $1"
-      usage
+      usage >&2
       ;;
   esac
 done
@@ -80,7 +80,7 @@ fi
 
 # --- Validate Required Parameters ---
 if [ -z "$SCENE_ID" ] || [ -z "$ENV" ]; then
-  usage
+  usage >&2
 fi
 
 validate_uuid_format "$SCENE_ID" "scene_id"
@@ -133,7 +133,7 @@ if [ "$HTTP_STATUS" -ne 200 ]; then
 fi
 
 # --- Output JSON ---
-echo "Scene Objects:"
+echo "Scene Objects:" >&2
 echo "$HTTP_BODY" | jq '.'
 
 # --- Write Raw Response to File ---

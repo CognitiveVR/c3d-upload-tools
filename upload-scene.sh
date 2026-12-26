@@ -128,14 +128,14 @@ main() {
   # Validate required CLI parameters
   if [[ -z "$SCENE_DIRECTORY" ]]; then
     log_error "Missing required argument: --scene_dir"
-    echo "Usage: $SCRIPT_NAME --scene_dir <scene_directory> --scene_name <name> [--env <prod|dev>] [--scene_id <scene_id>] [--verbose] [--dry_run]"
+    echo "Usage: $SCRIPT_NAME --scene_dir <scene_directory> --scene_name <name> [--env <prod|dev>] [--scene_id <scene_id>] [--verbose] [--dry_run]" >&2
     exit 1
   fi
 
   # Require --scene_name for new scenes (when --scene_id is not provided)
   if [[ -z "$SCENE_ID" ]] && [[ -z "$SCENE_NAME" ]]; then
     log_error "Missing required argument: --scene_name (required when creating a new scene)"
-    echo "Usage: $SCRIPT_NAME --scene_dir <scene_directory> --scene_name <name> [--env <prod|dev>] [--scene_id <scene_id>] [--verbose] [--dry_run]"
+    echo "Usage: $SCRIPT_NAME --scene_dir <scene_directory> --scene_name <name> [--env <prod|dev>] [--scene_id <scene_id>] [--verbose] [--dry_run]" >&2
     exit 1
   fi
 
@@ -288,13 +288,13 @@ main() {
     else
       log_debug "Pre-upload version check skipped or failed (non-fatal) - continuing with upload"
     fi
-    echo ""
+    echo "" >&2
   fi
 
   # Perform API call
   if [[ "$DRY_RUN" = true ]]; then
     log_info "DRY RUN - Would execute this curl command:"
-    echo "curl --silent --write-out \"\\n%{http_code}\" --location '$BASE_URL' \\"
+    echo "curl --silent --show-error --write-out \"\\n%{http_code}\" --location '$BASE_URL' \\"
     echo "  --header 'Authorization: APIKEY:DEVELOPER [REDACTED]' \\"
     local i
     for ((i = 1; i < ${#MODEL_FORMS[@]}; i += 2)); do
@@ -347,7 +347,8 @@ main() {
     log_debug "Files to upload: $MODEL_SUMMARY, images (png/jpg/jpeg/webp), settings.json"
 
     # Build curl command array
-    local CURL_CMD=(curl --silent --write-out "\n%{http_code}" --location "$BASE_URL" \
+    # --show-error keeps curl quiet on success but surfaces transport-level failures.
+    local CURL_CMD=(curl --silent --show-error --write-out "\n%{http_code}" --location "$BASE_URL" \
       --header "Authorization: APIKEY:DEVELOPER ${C3D_DEVELOPER_API_KEY}" \
       "${MODEL_FORMS[@]}" \
       --form "screenshot.png=@$SCREENSHOT_FILE")
@@ -384,7 +385,7 @@ main() {
           SCENE_ID=$(echo "$HTTP_BODY" | tr -d '\n\r"' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           log_info "✓ Scene created successfully!"
           log_info "Scene ID: $SCENE_ID"
-          echo ""
+          echo "" >&2
           log_info "💡 TIP: Save this Scene ID for uploading objects:"
           log_info "   export C3D_SCENE_ID=\"$SCENE_ID\""
           log_info "   Or add it to your .env file: C3D_SCENE_ID=$SCENE_ID"
@@ -409,7 +410,7 @@ main() {
 
       # Separate screenshot upload (Unity SDK Reference: EditorCore.cs:2357-2378, UploadTools.cs:360)
       # Upload screenshot separately after scene upload succeeds
-      echo ""
+      echo "" >&2
       log_info "Uploading screenshot via separate API call..."
       if upload_screenshot "$SCENE_ID" "$SCREENSHOT_FILE" "$ENVIRONMENT"; then
         log_debug "Screenshot upload completed successfully"

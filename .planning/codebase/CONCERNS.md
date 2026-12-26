@@ -250,6 +250,8 @@ These items surfaced during PR review of #10-#14 (post-snapshot) and are tracked
 
 🎫 **Bash `log_*` helpers write to stdout, mixing with script output** — [SDK-499](https://linear.app/cognitive3d/issue/SDK-499/). All four `log_*` helpers in `upload-utils.sh` use `echo` without `>&2`, so `./list-objects.sh ... | jq` fails on the diagnostic lines and `./script ... > out.json` writes ANSI-coded logs into the file. PR #14 partially mitigated by demoting `validate_api_key`'s success-case to `log_debug`. SDK-499 (2 points) covers the full structural fix.
 
+> **Update 2026-12-25:** the bash `log_*` entry above is done. All four helpers write to stderr, and stdout carries only the result.
+
 🎫 **psm1/psd1 export contract relies on intersection** — [SDK-497](https://linear.app/cognitive3d/issue/SDK-497/). `C3DUploadTools.psm1` exports every `.ps1` in `Public/` then relies on `FunctionsToExport` in the manifest to filter back out unwanted ones (e.g., `Test-C3DUploads`). Brittle: importing the psm1 directly bypasses the filter. Future placeholder files in `Public/` auto-export unless excluded explicitly in psd1. SDK-497 (2 points) covers either moving placeholders to `Private/` or making the psm1 export list explicit.
 
 🎫 **`test-module-structure.ps1` Test 6 false-failure** — [SDK-498](https://linear.app/cognitive3d/issue/SDK-498/). Test 6 uses `$_.Exception.Message -contains "Not implemented yet"` to detect expected failures, but `-contains` is collection-membership, not substring-match — so every test run prints a red ❌ even though the script reports "All Tests Completed Successfully!" at the end. SDK-498 (1 point) fixes the operator + updates the assertion to anticipate the actual current behavior.
