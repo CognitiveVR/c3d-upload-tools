@@ -22,7 +22,6 @@
         "govulncheck",
         "hashfile",
         "httptest",
-        "LASTEXITCODE",
         "localfile",
         "Nopper",
         "notarytool",

@@ -9,6 +9,11 @@
 #>
 
 BeforeAll {
+    # .NET sends localhost requests to a configured http_proxy unless told otherwise.
+    # Saved first: AfterAll restores it even when a later line here fails.
+    $originalProxy = [System.Net.WebRequest]::DefaultWebProxy
+    [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+
     # Dot-sourced rather than imported: importing the module loads .env and a real key.
     . "$PSScriptRoot/../Private/Core/Write-C3DLog.ps1"
     . "$PSScriptRoot/../Private/Api/Set-C3DRequestHeaders.ps1"
@@ -17,10 +22,6 @@ BeforeAll {
     . "$PSScriptRoot/../Private/Api/Invoke-C3DApiRequest.ps1"
     Set-StrictMode -Version 3.0
     $script:VerboseMode = $false
-
-    # .NET sends localhost requests to a configured http_proxy unless told otherwise.
-    $originalProxy = [System.Net.WebRequest]::DefaultWebProxy
-    [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
     function Get-FreePort {
         $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
@@ -82,7 +83,7 @@ BeforeAll {
     $sceneId = '70c4f65a-fbe8-4ad5-8d1c-7670798969e9'
     $missingSceneId = '11111111-1111-4111-8111-111111111111'
     $brokenSceneId = '22222222-2222-4222-8222-222222222222'
-    $server = Start-FixtureServer -Routes @{
+    $routes = @{
         '/ok'           = @{ Status = 200; Reason = 'OK'; Body = "{`"name`":`"$accented`"}" }
         '/created'      = @{ Status = 201; Reason = 'Fixture Created'; Body = 'new-id' }
         '/unauthorized' = @{ Status = 401; Reason = 'Fixture Unauthorized'; Body = 'key expired' }
@@ -90,16 +91,18 @@ BeforeAll {
         '/broken'       = @{ Status = 500; Reason = 'Fixture Broken'; Body = 'stack trace' }
         '/unavailable'  = @{ Status = 503; Reason = 'Fixture Unavailable'; Body = '' }
         '/silent'       = @{ NoResponse = $true }
-
-        # The latest version of the scene has the lower id.
-        "/dev/scenes/$sceneId"         = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":11,"versionNumber":2},{"id":12,"versionNumber":1}]}' }
-        '/dev/versions/11/objects'     = @{ Status = 200; Reason = 'OK'; Body = '[{"sdkId":"a","meshName":"box","name":"Box"},{"sdkId":"b","meshName":"cup","name":"Cup"}]' }
-        "/dev/scenes/$missingSceneId"  = @{ Status = 404; Reason = 'Fixture Missing'; Body = '{"error":"no scene"}' }
-        "/dev/scenes/$brokenSceneId"   = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":13,"versionNumber":1}]}' }
-        '/dev/versions/13/objects'     = @{ Status = 500; Reason = 'Fixture Broken'; Body = '{"error":"no objects"}' }
-        "/dev/objects/$sceneId"        = @{ Status = 201; Reason = 'Fixture Created'; Body = '' }
-        "/dev/objects/$brokenSceneId"  = @{ Status = 400; Reason = 'Fixture Rejected'; Body = 'manifest rejected' }
     }
+    foreach ($environment in 'dev', 'prod') {
+        # The latest version is neither first, last nor the highest id.
+        $routes["/$environment/scenes/$sceneId"] = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":12,"versionNumber":1},{"id":11,"versionNumber":3},{"id":13,"versionNumber":2}]}' }
+        $routes["/$environment/versions/11/objects"] = @{ Status = 200; Reason = 'OK'; Body = '[{"sdkId":"a","meshName":"box","name":"Box"},{"sdkId":"b","meshName":"cup","name":"Cup"}]' }
+        $routes["/$environment/scenes/$missingSceneId"] = @{ Status = 404; Reason = 'Fixture Missing'; Body = '{"error":"no scene"}' }
+        $routes["/$environment/scenes/$brokenSceneId"] = @{ Status = 200; Reason = 'OK'; Body = '{"versions":[{"id":14,"versionNumber":1}]}' }
+        $routes["/$environment/versions/14/objects"] = @{ Status = 500; Reason = 'Fixture Broken'; Body = '{"error":"no objects"}' }
+        $routes["/$environment/objects/$sceneId"] = @{ Status = 201; Reason = 'Fixture Created'; Body = '' }
+        $routes["/$environment/objects/$brokenSceneId"] = @{ Status = 400; Reason = 'Fixture Rejected'; Body = 'manifest rejected' }
+    }
+    $server = Start-FixtureServer -Routes $routes
 }
 
 AfterAll {
@@ -233,6 +236,7 @@ Describe 'Send-C3DHttpRequest over HttpWebRequest only' {
         try { $null = Send-C3DHttpRequest -Uri "$($server.BaseUri)/silent" -ApiKey 'fixture-key' -TimeoutSeconds 1 } catch { $caught = $_.Exception }
         $caught | Should -BeOfType [System.Net.WebException]
         $caught.Status | Should -Be ([System.Net.WebExceptionStatus]::Timeout)
+        $timer.Elapsed.TotalSeconds | Should -BeGreaterOrEqual 0.9
         $timer.Elapsed.TotalSeconds | Should -BeLessThan 30
     }
 }
@@ -243,9 +247,11 @@ Describe 'Invoke-C3DApiRequest over <Transport>' -ForEach @(
 ) {
     BeforeAll {
         if ($Multipart) {
-            $upload = Join-Path $TestDrive 'scene.bin'
-            [System.IO.File]::WriteAllBytes($upload, [byte[]](0..255))
-            $payload = @{ FormData = @{ 'scene.bin' = $upload } }
+            $model = Join-Path $TestDrive 'scene.bin'
+            $settings = Join-Path $TestDrive 'settings.json'
+            [System.IO.File]::WriteAllBytes($model, [byte[]](0..255))
+            [System.IO.File]::WriteAllText($settings, '{"scale":1}')
+            $payload = @{ FormData = @{ model = $model; config = $settings } }
         } else {
             $payload = @{ Body = '{"a":1}' }
         }
@@ -276,25 +282,32 @@ Describe 'Invoke-C3DApiRequest over <Transport>' -ForEach @(
         $sent.UserAgent | Should -BeExactly 'C3DUploadTools-PowerShell/1.0'
         $sent.Custom | Should -BeExactly 'custom-value'
 
-        # Latin-1 maps each byte to one character, so file bytes compare as text.
+        # Latin-1 maps each byte to one character. Compared as hex, because string
+        # comparison ignores control characters.
         $latin1 = [System.Text.Encoding]::GetEncoding(28591)
-        $body = $latin1.GetString($sent.Body)
         if ($Multipart) {
-            $sent.ContentType | Should -Match '^multipart/form-data; boundary=(\S+)$'
+            $sent.ContentType | Should -Match '^multipart/form-data; boundary=\S+$'
             $boundary = $sent.ContentType -replace '^.*boundary=', ''
-            $body | Should -BeExactly (@(
-                "--$boundary"
-                'Content-Disposition: form-data; name="scene.bin"; filename="scene.bin"'
-                'Content-Type: application/octet-stream'
-                ''
-                $latin1.GetString([byte[]](0..255))
-                "--$boundary--"
-                ''
-            ) -join "`r`n")
+            $expected = ''
+            foreach ($field in $payload.FormData.Keys) {
+                $file = $payload.FormData[$field]
+                $expected += "--$boundary`r`n"
+                $expected += "Content-Disposition: form-data; name=`"$field`"; filename=`"$(Split-Path $file -Leaf)`"`r`n"
+                $expected += "Content-Type: application/octet-stream`r`n`r`n"
+                $expected += $latin1.GetString([System.IO.File]::ReadAllBytes($file)) + "`r`n"
+            }
+            $expected += "--$boundary--`r`n"
         } else {
             $sent.ContentType | Should -BeExactly 'application/json'
-            $body | Should -BeExactly '{"a":1}'
+            $expected = '{"a":1}'
         }
+        [System.BitConverter]::ToString($sent.Body) | Should -BeExactly ([System.BitConverter]::ToString($latin1.GetBytes($expected)))
+    }
+
+    It 'passes TimeoutSeconds on' {
+        Mock Send-C3DHttpRequest { [PSCustomObject]@{ StatusCode = 200; Content = ''; Headers = @{}; StatusDescription = 'OK' } }
+        $null = Invoke-C3DApiRequest -Uri "$($server.BaseUri)/ok" -Method POST -ApiKey 'fixture-key' -TimeoutSeconds 7 @payload
+        Should -Invoke Send-C3DHttpRequest -Times 1 -Exactly -ParameterFilter { $TimeoutSeconds -eq 7 }
     }
 
     It 'maps an HTTP error to a failure that keeps the body and reason' {
@@ -313,17 +326,6 @@ Describe 'Invoke-C3DApiRequest over <Transport>' -ForEach @(
         $result.StatusCode | Should -BeNullOrEmpty
         $result.Body | Should -BeNullOrEmpty
         $result.Error | Should -Match 'refused|unable to connect'
-    }
-}
-
-Describe 'Invoke-C3DApiRequest timeout' {
-    It 'passes TimeoutSeconds on' {
-        Mock Write-C3DLog { }
-        Mock Write-Progress { }
-        $timer = [System.Diagnostics.Stopwatch]::StartNew()
-        $result = Invoke-C3DApiRequest -Uri "$($server.BaseUri)/silent" -ApiKey 'fixture-key' -TimeoutSeconds 1
-        $result.Success | Should -BeFalse
-        $timer.Elapsed.TotalSeconds | Should -BeLessThan 30
     }
 }
 
@@ -359,12 +361,12 @@ Describe 'Cmdlets over the HTTP layer' {
         Mock Write-Host { }
     }
 
-    It 'Get-C3DObjects reads the objects of the latest version' {
-        $objects = @(Get-C3DObjects -SceneId $sceneId -Environment dev | ForEach-Object { $_ })
+    It 'Get-C3DObjects reads the objects of the latest version from <_>' -ForEach 'dev', 'prod' {
+        $objects = @(Get-C3DObjects -SceneId $sceneId -Environment $_ | ForEach-Object { $_ })
 
         $objects.name | Should -Be @('Box', 'Cup')
         $server.Requests.Method | Should -Be @('GET', 'GET')
-        $server.Requests.Path | Should -Be @("/dev/scenes/$sceneId", '/dev/versions/11/objects')
+        $server.Requests.Path | Should -Be @("/$_/scenes/$sceneId", "/$_/versions/11/objects")
         $server.Requests.Authorization | Should -Be (@('APIKEY:DEVELOPER offline-test-key-not-a-real-key') * 2)
     }
 
@@ -376,14 +378,15 @@ Describe 'Cmdlets over the HTTP layer' {
         { Get-C3DObjects -SceneId $id -Environment dev } | Should -Throw $Expected
     }
 
-    It 'Upload-C3DObjectManifest posts the manifest file' {
-        $result = Upload-C3DObjectManifest -SceneId $sceneId -Environment dev
+    It 'Upload-C3DObjectManifest posts the manifest file to <_>' -ForEach 'dev', 'prod' {
+        $result = Upload-C3DObjectManifest -SceneId $sceneId -Environment $_
 
         $result.Success | Should -BeTrue
         $server.Requests.Count | Should -Be 1
         $sent = $server.Requests[0]
         $sent.Method | Should -BeExactly 'POST'
-        $sent.Path | Should -BeExactly "/dev/objects/$sceneId"
+        $sent.Path | Should -BeExactly "/$_/objects/$sceneId"
+        $sent.ContentType | Should -BeExactly 'application/json'
         $sent.Authorization | Should -BeExactly 'APIKEY:DEVELOPER offline-test-key-not-a-real-key'
         [System.Text.Encoding]::UTF8.GetString($sent.Body) | Should -BeExactly $manifest
     }

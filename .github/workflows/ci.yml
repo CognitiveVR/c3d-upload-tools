@@ -136,13 +136,7 @@ jobs:
         run: Install-Module Pester -RequiredVersion 5.9.2 -Force -SkipPublisherCheck -Scope CurrentUser
 
       - name: Run Pester
-        run: |
-          Import-Module Pester -RequiredVersion 5.9.2
-          $config = New-PesterConfiguration
-          $config.Run.Path = './C3DUploadTools/Tests'
-          $config.Run.Exit = $true
-          $config.Output.Verbosity = 'Detailed'
-          Invoke-Pester -Configuration $config
+        run: ./C3DUploadTools/Tests/test-pester.ps1
 
   # Single stable context for branch protection to require.
   ci:

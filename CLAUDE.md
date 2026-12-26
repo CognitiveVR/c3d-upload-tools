@@ -74,4 +74,4 @@ The bash scripts (`upload-scene.sh`, `upload-object.sh`, `upload-object-manifest
 - `pwsh -File C3DUploadTools/Tests/test-module-structure.ps1`: PowerShell module structure check
 - `pwsh -File C3DUploadTools/Tests/test-model-files.ps1`: PowerShell model-file rule tests
 - `pwsh -File C3DUploadTools/Tests/test-cmdlet-output.ps1`: offline check that each public PowerShell cmdlet returns exactly one result object
-- `pwsh -Command 'Import-Module Pester -RequiredVersion 5.9.2; Invoke-Pester ./C3DUploadTools/Tests; exit $LASTEXITCODE'`: offline Pester 5 tests of the PowerShell HTTP layer against a localhost listener; CI runs every `*.Tests.ps1` file there. Install once with `Install-Module Pester -RequiredVersion 5.9.2 -Scope CurrentUser -SkipPublisherCheck`
+- `pwsh -File C3DUploadTools/Tests/test-pester.ps1`: offline Pester 5 tests of the PowerShell HTTP layer against a localhost listener; runs every `*.Tests.ps1` file in that folder, in CI too. Install once with `Install-Module Pester -RequiredVersion 5.9.2 -Scope CurrentUser -SkipPublisherCheck`
