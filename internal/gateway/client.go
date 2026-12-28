@@ -81,6 +81,7 @@ func UserAgent() string {
 
 type options struct {
 	responseHeaderTimeout time.Duration
+	sleep                 func(ctx context.Context, d time.Duration) error
 }
 
 type Option func(*options)
@@ -91,10 +92,15 @@ func WithResponseHeaderTimeout(d time.Duration) Option {
 	return func(o *options) { o.responseHeaderTimeout = d }
 }
 
+// WithSleep replaces the wait between retries, for tests.
+func WithSleep(sleep func(ctx context.Context, d time.Duration) error) Option {
+	return func(o *options) { o.sleep = sleep }
+}
+
 // New returns a client for baseURL, which includes the /v0 prefix. A nil log
 // discards debug output.
 func New(baseURL, apiKey, userAgent string, log *ui.Logger, opts ...Option) *Client {
-	o := options{responseHeaderTimeout: defaultResponseHeaderTimeout}
+	o := options{responseHeaderTimeout: defaultResponseHeaderTimeout, sleep: sleepContext}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -113,7 +119,7 @@ func New(baseURL, apiKey, userAgent string, log *ui.Logger, opts ...Option) *Cli
 		log:        log,
 		apiHTTP:    newHTTPClient(o.responseHeaderTimeout),
 		uploadHTTP: newHTTPClient(0),
-		sleep:      sleepContext,
+		sleep:      o.sleep,
 		random:     jitterFraction,
 	}
 }
@@ -136,7 +142,7 @@ func (c *Client) User(ctx context.Context) (User, error) {
 // may be nil.
 func (c *Client) Get(ctx context.Context, path string, query url.Values, out any) error {
 	resp, err := c.withRetry(ctx, path, func() (*Response, error) {
-		return c.attempt(ctx, c.apiHTTP, http.MethodGet, path, query, nil, 0, "")
+		return c.attempt(ctx, c.apiHTTP, http.MethodGet, path, query, nil, 0, "", nil)
 	})
 	if err != nil {
 		return err
@@ -145,7 +151,7 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values, out any
 }
 
 func (c *Client) Delete(ctx context.Context, path string, query url.Values, out any) error {
-	resp, err := c.attempt(ctx, c.apiHTTP, http.MethodDelete, path, query, nil, 0, "")
+	resp, err := c.attempt(ctx, c.apiHTTP, http.MethodDelete, path, query, nil, 0, "", nil)
 	if err != nil {
 		return err
 	}
@@ -153,12 +159,16 @@ func (c *Client) Delete(ctx context.Context, path string, query url.Values, out 
 }
 
 func (c *Client) PostJSON(ctx context.Context, path string, query url.Values, body any) (*Response, error) {
+	return c.postJSON(ctx, path, query, body, nil)
+}
+
+func (c *Client) postJSON(ctx context.Context, path string, query url.Values, body any, extra http.Header) (*Response, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("encode POST %s body: %w", path, err)
 	}
 	reader := &sentReader{r: bytes.NewReader(data), remaining: int64(len(data))}
-	resp, err := c.attempt(ctx, c.apiHTTP, http.MethodPost, path, query, reader, int64(len(data)), "application/json")
+	resp, err := c.attempt(ctx, c.apiHTTP, http.MethodPost, path, query, reader, int64(len(data)), "application/json", extra)
 	return c.result(http.MethodPost, path, resp, err, reader.sent.Load())
 }
 
@@ -168,24 +178,32 @@ func (c *Client) PostJSON(ctx context.Context, path string, query url.Values, bo
 // transport reports. progress counts every body byte, headers included, and
 // its total is set to the body length.
 func (c *Client) PostMultipart(ctx context.Context, path string, query url.Values, parts []Part, progress *ui.Progress) (*Response, error) {
+	return c.multipart(ctx, http.MethodPost, path, query, parts, progress, true)
+}
+
+// multipart sends parts; with setTotal the progress total becomes this
+// body's length, else the caller's total stands (one bar over many batches).
+func (c *Client) multipart(ctx context.Context, method, path string, query url.Values, parts []Part, progress *ui.Progress, setTotal bool) (*Response, error) {
 	body, contentType, contentLength, err := NewMultipartBody(parts, multipart.NewWriter(io.Discard).Boundary())
 	if err != nil {
-		return nil, fmt.Errorf("build POST %s body: %w", path, err)
+		return nil, fmt.Errorf("build %s %s body: %w", method, path, err)
 	}
 	var reader io.ReadCloser = body
 	if progress != nil {
-		progress.SetTotal(contentLength)
+		if setTotal {
+			progress.SetTotal(contentLength)
+		}
 		reader = struct {
 			io.Reader
 			io.Closer
 		}{ui.CountingReader(body, progress), body}
 	}
-	resp, err := c.attempt(ctx, c.uploadHTTP, http.MethodPost, path, query, reader, contentLength, contentType)
+	resp, err := c.attempt(ctx, c.uploadHTTP, method, path, query, reader, contentLength, contentType, nil)
 	_ = body.Close()
 	if local := body.failure(); local != nil {
-		return nil, newLocalFileError(http.MethodPost, path, local)
+		return nil, newLocalFileError(method, path, local)
 	}
-	return c.result(http.MethodPost, path, resp, err, body.BodySent())
+	return c.result(method, path, resp, err, body.BodySent())
 }
 
 func (c *Client) result(method, path string, resp *Response, err error, bodySent bool) (*Response, error) {
@@ -224,13 +242,15 @@ func (c *Client) statusError(method, path string, resp *Response) error {
 		shown = shown[:debugBodyLimitBytes]
 	}
 	c.log.Debug("%s %s returned status %d: %s", method, path, resp.StatusCode, shown)
-	return newStatusError(method, path, resp.StatusCode, resp.Body, resp.ContentType, c.preflighted.Load())
+	gerr := newStatusError(method, path, resp.StatusCode, resp.Body, resp.ContentType, c.preflighted.Load())
+	gerr.RetryAfter = resp.header.Get("Retry-After")
+	return gerr
 }
 
 // attempt sends one request and reads the whole response, whatever its
 // status. Transport and read failures come back as *Error. contentLength -1
 // means unknown (chunked).
-func (c *Client) attempt(ctx context.Context, hc *http.Client, method, path string, query url.Values, body io.Reader, contentLength int64, contentType string) (*Response, error) {
+func (c *Client) attempt(ctx context.Context, hc *http.Client, method, path string, query url.Values, body io.Reader, contentLength int64, contentType string, extra http.Header) (*Response, error) {
 	target := c.baseURL + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -249,6 +269,11 @@ func (c *Client) attempt(ctx context.Context, hc *http.Client, method, path stri
 	}
 	if method == http.MethodGet || method == http.MethodDelete {
 		req.Header.Set("Accept", "application/json")
+	}
+	for name, values := range extra {
+		for _, v := range values {
+			req.Header.Add(name, v)
+		}
 	}
 	c.log.Debug("%s %s", method, path)
 	resp, err := hc.Do(req)

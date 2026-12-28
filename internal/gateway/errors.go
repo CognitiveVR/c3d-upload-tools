@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,12 +25,15 @@ const (
 	Network
 	Interrupted
 	LocalFile
+	// FilesRejected is a JSON refusal of an upload's file list or of a batch
+	// (the /uploads routes); Findings says what was wrong.
+	FilesRejected
 )
 
 var kindNames = [...]string{
 	"key_expired", "unauthorized", "scene_not_accessible", "forbidden", "not_found", "conflict",
 	"too_large", "manifest_rejected", "client_error", "server_error", "network", "interrupted",
-	"local_file",
+	"local_file", "files_rejected",
 }
 
 // String is the snake_case code used in JSON error records.
@@ -56,15 +61,38 @@ const keyVerificationSteps = `Verify your API key is correct:
   2. Ensure you're using the correct environment (--env prod or --env dev)
   3. Update your key: export C3D_DEVELOPER_API_KEY="your_correct_key" (or pass --api-key)`
 
+// Finding is one problem a JSON error names; Path is empty when it is
+// about the upload as a whole.
+type Finding struct {
+	Code    string `json:"code"`
+	Path    string `json:"path,omitempty"`
+	Message string `json:"message"`
+}
+
+// Line is the one-line form of a finding.
+func (f Finding) Line() string {
+	if f.Path == "" {
+		return f.Code + ": " + f.Message
+	}
+	return f.Code + " " + f.Path + ": " + f.Message
+}
+
 // Error is a failed gateway call. StatusCode is zero for Network,
-// Interrupted and LocalFile. Error() never contains the API key or the
-// response body.
+// Interrupted and LocalFile. Code, Findings and FindingsTruncated come from a
+// JSON body with a "code" field, as the /uploads routes answer; RetryAfter is
+// the header the gateway sent, or empty. Error() never contains the API key
+// or the response body.
 type Error struct {
-	Operation  string
-	StatusCode int
-	Body       string
-	Kind       ErrorKind
-	BodySent   bool
+	Operation         string
+	StatusCode        int
+	Body              string
+	Kind              ErrorKind
+	BodySent          bool
+	Code              string
+	Message           string
+	Findings          []Finding
+	FindingsTruncated bool
+	RetryAfter        string
 
 	method      string
 	path        string
@@ -98,10 +126,51 @@ func ExitCode(err error) int {
 		return 2
 	case SceneNotAccessible, NotFound:
 		return 3
-	case TooLarge, LocalFile:
+	case TooLarge, LocalFile, FilesRejected:
 		return 4
 	}
 	return 1
+}
+
+// jsonError is the body of a JSON error from the /uploads routes.
+type jsonError struct {
+	Code            string    `json:"code"`
+	Message         string    `json:"message"`
+	Errors          []Finding `json:"errors"`
+	ErrorsTruncated bool      `json:"errorsTruncated"`
+}
+
+// jsonErrorOf decodes a JSON object with a non-empty "code"; any other body
+// gives ok false.
+func jsonErrorOf(body []byte) (jsonError, bool) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return jsonError{}, false
+	}
+	var je jsonError
+	if err := json.Unmarshal(trimmed, &je); err != nil || je.Code == "" {
+		return jsonError{}, false
+	}
+	return je, true
+}
+
+// kindOfCode maps a JSON error code to a kind, or ok false to classify by
+// status instead.
+func kindOfCode(code string, status int) (ErrorKind, bool) {
+	switch code {
+	case "INVALID_FILES", "INVALID_REQUEST", "FILE_NOT_LISTED", "FILE_SIZE_MISMATCH", "FILE_INVALID", "IDEMPOTENCY_KEY_REUSED":
+		return FilesRejected, true
+	case "UNAUTHORIZED":
+		return Unauthorized, true
+	case "FORBIDDEN":
+		return Forbidden, true
+	case "NOT_FOUND":
+		return NotFound, true
+	}
+	if status == http.StatusBadRequest {
+		return FilesRejected, true
+	}
+	return 0, false
 }
 
 // newLocalFileError is a failure to open or read a part during an upload;
@@ -116,6 +185,12 @@ func newStatusError(method, path string, status int, body []byte, contentType st
 		method: method, path: path, contentType: contentType,
 	}
 	e.Kind = classify(path, status, strings.TrimSpace(e.Body), preflighted)
+	if je, ok := jsonErrorOf(body); ok {
+		e.Code, e.Message, e.Findings, e.FindingsTruncated = je.Code, je.Message, je.Errors, je.ErrorsTruncated
+		if kind, ok := kindOfCode(je.Code, status); ok && e.Kind != KeyExpired {
+			e.Kind = kind
+		}
+	}
 	return e
 }
 
@@ -180,10 +255,15 @@ func (e *Error) MessageAndHint() (message, hint string) {
 		}
 		return "The scene was not found in the project this key belongs to.", hint
 	case Unauthorized:
+		if e.Message != "" {
+			return "Authentication failed: " + e.Message, keyVerificationSteps
+		}
 		if body := e.displayBody(); body != "" {
 			return "Authentication failed: " + body, keyVerificationSteps
 		}
 		return "Authentication failed. Please check your developer API key.", keyVerificationSteps
+	case FilesRejected:
+		return e.filesRejectedMessage(), ""
 	case Network, Interrupted:
 		if hint := e.uploadCheckHint(); hint != "" {
 			return "The connection was lost while waiting for the gateway's answer. The upload may still have completed.", hint
@@ -205,7 +285,27 @@ func (e *Error) uploadCheckHint() string {
 	return "Check with: " + check + " before retrying, because " + retry
 }
 
+// filesRejectedMessage is the gateway's message, then one line per finding
+// and a line for the ones cut off.
+func (e *Error) filesRejectedMessage() string {
+	message := e.Message
+	if message == "" {
+		message = fmt.Sprintf("The gateway rejected the upload (status %d, %s).", e.StatusCode, e.Code)
+	}
+	lines := []string{message}
+	for _, f := range e.Findings {
+		lines = append(lines, f.Line())
+	}
+	if e.FindingsTruncated {
+		lines = append(lines, "and more: the gateway lists only the first problems")
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (e *Error) message() string {
+	if e.Message != "" && e.Kind != Network && e.Kind != Interrupted && e.Kind != LocalFile {
+		return fmt.Sprintf("%s (status %d, %s)", collapseWhitespace(e.Message), e.StatusCode, e.Code)
+	}
 	switch e.Kind {
 	case Forbidden:
 		return "Access forbidden. Your API key may not have permission for this operation."
