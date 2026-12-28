@@ -20,6 +20,7 @@ import (
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/ego"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/gateway"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/ui"
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/version"
 )
 
 const (
@@ -63,6 +64,7 @@ func newEgoUploadCmd(rt *runtime) *cobra.Command {
 	flags.Int(versionFlag, 0, "scene version number; the latest version when omitted")
 	flags.Bool(waitFlag, false, "wait up to 120 seconds for the gateway to mark the model optimized")
 	flags.Bool(dryRunFlag, false, "print the request without sending it")
+	addUSDFlags(upload, false)
 	return upload
 }
 
@@ -73,6 +75,8 @@ type egoUploadResult struct {
 	Model         string `json:"model"`
 	FileCount     int    `json:"fileCount"`
 	Optimized     *bool  `json:"optimized"`
+	Flow          string `json:"flow,omitempty"`
+	Format        string `json:"format,omitempty"`
 }
 
 func runEgoUpload(cmd *cobra.Command, rt *runtime) error {
@@ -94,25 +98,56 @@ func runEgoUpload(cmd *cobra.Command, rt *runtime) error {
 	if err := ego.ValidateSlot(slot); err != nil {
 		return &usageError{message: err.Error()}
 	}
+	check, _, err := usdOptions(cmd)
+	if err != nil {
+		return err
+	}
 	sceneID, err := requireSceneID(rt)
 	if err != nil {
 		return err
 	}
 
-	plan, err := ego.Plan(dir, slot)
+	isUSD, err := ego.IsUSD(dir)
 	if err != nil {
-		return planFailure(rt, err)
+		return &usageError{message: err.Error()}
 	}
-	for _, warning := range plan.Warnings {
+	var plan *ego.UploadPlan
+	var usdPlan *ego.USDPlan
+	var warnings []string
+	var totalBytes int64
+	if isUSD {
+		usdPlan, err = ego.PlanUSD(dir, slot)
+		if err != nil {
+			return planFailure(rt, err)
+		}
+		warnings, totalBytes = usdPlan.Warnings, usdPlan.TotalBytes
+		rt.log.Info("OpenUSD model: root %s, %d files, %d bytes", usdPlan.Local.Root.Path, len(usdPlan.Files), usdPlan.Local.TotalBytes)
+	} else {
+		plan, err = ego.Plan(dir, slot)
+		if err != nil {
+			return planFailure(rt, err)
+		}
+		warnings, totalBytes = plan.Warnings, plan.TotalBytes
+	}
+	for _, warning := range warnings {
 		rt.log.Warn("%s", warning)
+	}
+	if check {
+		if usdPlan != nil {
+			return runCheck(cmd, rt, usdPlan.StartRequest(sceneID, wanted, version.SDKVersion()))
+		}
+		return runCheck(cmd, rt, gateway.StartRequest{Target: gateway.Target{Kind: "ego", SceneID: sceneID, Version: wanted, Key: slot}, Files: partFiles(plan.Parts)})
 	}
 
 	if dryRun {
-		version := versionText(wanted, versionGiven)
+		shown := versionText(wanted, versionGiven)
 		if wait {
-			rt.log.Info("--%s would then poll %s?version=%s for up to %s seconds", waitFlag, ego.ListPath(sceneID), version, seconds(egoWaitTimeout))
+			rt.log.Info("--%s would then poll %s?version=%s for up to %s seconds", waitFlag, ego.ListPath(sceneID), shown, seconds(egoWaitTimeout))
 		}
-		return printEgoDryRun(rt, plan, sceneID, version)
+		if usdPlan != nil {
+			return printUSDDryRun(rt, usdPlan.StartRequest(sceneID, wanted, version.SDKVersion()), usdPlan.Parts, ego.SlotPath(sceneID, slot)+"?version="+shown)
+		}
+		return printEgoDryRun(rt, plan, sceneID, shown)
 	}
 
 	ctx := cmd.Context()
@@ -127,13 +162,18 @@ func runEgoUpload(cmd *cobra.Command, rt *runtime) error {
 	}
 
 	client := rt.client()
-	uploaded, err := ego.Upload(ctx, client, plan, sceneID, versionNumber, rt.log, uploadProgress(rt, plan.TotalBytes))
+	var uploaded ego.UploadResult
+	result := egoUploadResult{SceneID: sceneID, VersionNumber: versionNumber}
+	if usdPlan != nil {
+		uploaded, err = ego.UploadUSD(ctx, client, usdPlan, sceneID, versionNumber, version.SDKVersion(), rt.log, uploadProgress(rt, totalBytes))
+		result.Flow, result.Format = gateway.FlowSingle, "usd"
+	} else {
+		uploaded, err = ego.Upload(ctx, client, plan, sceneID, versionNumber, rt.log, uploadProgress(rt, totalBytes))
+	}
 	if err != nil {
 		return err
 	}
-	result := egoUploadResult{
-		SceneID: sceneID, VersionNumber: versionNumber, Slot: uploaded.Slot, Model: uploaded.Model, FileCount: uploaded.FileCount,
-	}
+	result.Slot, result.Model, result.FileCount = uploaded.Slot, uploaded.Model, uploaded.FileCount
 	if wait {
 		rt.log.Info("Waiting up to %s seconds for slot %s to be optimized", seconds(egoWaitTimeout), slot)
 		optimized, err := ego.WaitOptimized(ctx, client, sceneID, slot, versionNumber, egoWaitInterval, egoWaitTimeout, rt.log)

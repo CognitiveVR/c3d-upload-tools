@@ -10,9 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/gateway"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/manifest"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/object"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/scene"
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/version"
 )
 
 const (
@@ -54,6 +56,7 @@ func newObjectUploadCmd(rt *runtime) *cobra.Command {
 	flags.String(manifestFlag, "", "manifest file to merge the object into (default <scene id>_object_manifest.json)")
 	flags.Bool(uploadManifestFlag, true, "upload this object's manifest entry after its files, so it appears in the dashboard; --upload-manifest=false leaves that to object manifest upload")
 	flags.Bool(dryRunFlag, false, "print the request without sending it")
+	addUSDFlags(upload, true)
 	return upload
 }
 
@@ -67,6 +70,58 @@ type objectResult struct {
 	// ManifestEntryExisting is true when the version already listed the
 	// object, so no manifest entry was sent.
 	ManifestEntryExisting bool `json:"manifestEntryExisting"`
+	object.USDResult
+}
+
+// objectFiles is one object directory as planned: a glTF plan or an
+// OpenUSD one.
+type objectFiles struct {
+	gltf       *object.UploadPlan
+	usd        *object.USDPlan
+	warnings   []string
+	totalBytes int64
+}
+
+func planObject(dir, mesh string) (objectFiles, error) {
+	isUSD, err := object.IsUSD(dir)
+	if err != nil {
+		return objectFiles{}, &usageError{message: err.Error()}
+	}
+	if isUSD {
+		plan, err := object.PlanUSD(dir, mesh)
+		if err != nil {
+			return objectFiles{}, err
+		}
+		return objectFiles{usd: plan, warnings: plan.Warnings, totalBytes: plan.TotalBytes}, nil
+	}
+	plan, err := object.Plan(dir, mesh)
+	if err != nil {
+		return objectFiles{}, err
+	}
+	return objectFiles{gltf: plan, warnings: plan.Warnings, totalBytes: plan.TotalBytes}, nil
+}
+
+// startRequest is the start, or the gateway's check, of this object into
+// version versionNumber (0 for the latest).
+func (f objectFiles) startRequest(sceneID string, versionNumber int) gateway.StartRequest {
+	if f.usd != nil {
+		return f.usd.StartRequest(sceneID, versionNumber, version.SDKVersion())
+	}
+	return gateway.StartRequest{
+		Target: gateway.Target{Kind: "object", SceneID: sceneID, Version: versionNumber, ObjectID: f.gltf.Mesh},
+		Files:  partFiles(f.gltf.Parts),
+	}
+}
+
+// partFiles lists the files of parts by name and size, skipping form fields.
+func partFiles(parts []gateway.Part) []gateway.UploadFile {
+	var files []gateway.UploadFile
+	for _, p := range parts {
+		if p.Filename != "" {
+			files = append(files, gateway.UploadFile{Path: p.Filename, Size: p.Size})
+		}
+	}
+	return files
 }
 
 func runObjectUpload(cmd *cobra.Command, rt *runtime) error {
@@ -83,6 +138,10 @@ func runObjectUpload(cmd *cobra.Command, rt *runtime) error {
 	case mesh == "":
 		return usageErrorf("--%s is required", objectFilenameFlag)
 	}
+	check, parallel, err := usdOptions(cmd)
+	if err != nil {
+		return err
+	}
 	wanted, versionGiven, err := versionFlagValue(flags)
 	if err != nil {
 		return err
@@ -92,13 +151,20 @@ func runObjectUpload(cmd *cobra.Command, rt *runtime) error {
 		return err
 	}
 
-	plan, err := object.Plan(dir, mesh)
+	files, err := planObject(dir, mesh)
 	if err != nil {
 		return planFailure(rt, err)
 	}
-	for _, warning := range plan.Warnings {
+	for _, warning := range files.warnings {
 		rt.log.Warn("%s", warning)
 	}
+	if files.usd != nil {
+		rt.log.Info("OpenUSD object: root %s, %d files, %d bytes", files.usd.Local.Root.Path, len(files.usd.Files), files.usd.Local.TotalBytes)
+	}
+	if check {
+		return runCheck(cmd, rt, files.startRequest(sceneID, wanted))
+	}
+	plan := files.gltf
 
 	if manifestFile == "" {
 		manifestFile = manifest.DefaultPath(sceneID)
@@ -123,6 +189,9 @@ func runObjectUpload(cmd *cobra.Command, rt *runtime) error {
 		if uploadManifest {
 			manifestPost = object.ManifestPath(sceneID) + "?version=" + versionText(wanted, versionGiven)
 			rt.log.Info("The object's manifest entry is then POSTed to %s unless the version already lists the object (--%s=false skips that)", manifestPost, uploadManifestFlag)
+		}
+		if files.usd != nil {
+			return printUSDDryRun(rt, files.usd.StartRequest(sceneID, wanted, version.SDKVersion()), files.usd.Parts, object.UploadPath(sceneID, mesh)+"?version="+versionText(wanted, versionGiven))
 		}
 		return printObjectDryRun(rt, plan, sceneID, id, source, manifestFile, versionText(wanted, versionGiven), manifestPost)
 	}
@@ -196,10 +265,16 @@ func runObjectUpload(cmd *cobra.Command, rt *runtime) error {
 	}
 	rt.log.Info("Object id %s (%s)", id, describeIDSource(source, manifestFile))
 
-	if err := object.Upload(ctx, client, plan, sceneID, versionNumber, rt.log, uploadProgress(rt, plan.TotalBytes)); err != nil {
+	result := objectResult{ObjectID: id, Mesh: mesh, SceneID: sceneID, VersionNumber: versionNumber, ManifestPath: manifestFile}
+	if files.usd != nil {
+		opts := object.USDOptions{Parallel: parallel, SDKVersion: version.SDKVersion()}
+		result.USDResult, err = object.UploadUSD(ctx, client, files.usd, sceneID, versionNumber, opts, rt.log, uploadProgress(rt, files.totalBytes))
+		if err != nil {
+			return usdUploadFailure(ctx, err, result.UploadID, result.FileCount)
+		}
+	} else if err := object.Upload(ctx, client, plan, sceneID, versionNumber, rt.log, uploadProgress(rt, plan.TotalBytes)); err != nil {
 		return err
 	}
-	result := objectResult{ObjectID: id, Mesh: mesh, SceneID: sceneID, VersionNumber: versionNumber, ManifestPath: manifestFile}
 	current, err := saveObjectEntry(manifestFile, id, mesh, seed)
 	if err != nil {
 		if printErr := printObjectResult(rt, result); printErr != nil {
