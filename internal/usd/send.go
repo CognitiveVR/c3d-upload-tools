@@ -1,0 +1,210 @@
+package usd
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/gateway"
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/ui"
+)
+
+const (
+	// DefaultParallel is how many batches are in flight at once.
+	DefaultParallel = 3
+	// maxAttempts bounds the sends of one batch, and of one start.
+	maxAttempts = 5
+	// maxMissingNamed is how many missing files an incomplete upload names.
+	maxMissingNamed = 10
+)
+
+// StartFiles is the file list a start carries for plan.
+func StartFiles(plan *Plan) []gateway.UploadFile {
+	files := make([]gateway.UploadFile, len(plan.Files))
+	for i, f := range plan.Files {
+		files[i] = gateway.UploadFile{Path: f.Path, Size: f.Size}
+	}
+	return files
+}
+
+// IdempotencyKey identifies what a start asks for, whatever order the files
+// are listed in, so a repeated start after a lost answer continues the same
+// upload instead of creating a second scene or version.
+func IdempotencyKey(req gateway.StartRequest) string {
+	files := append([]gateway.UploadFile(nil), req.Files...)
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].Path != files[j].Path {
+			return files[i].Path < files[j].Path
+		}
+		return files[i].Size < files[j].Size
+	})
+	content, err := json.Marshal(struct {
+		Target    gateway.Target       `json:"target"`
+		SceneName string               `json:"sceneName"`
+		Files     []gateway.UploadFile `json:"files"`
+	}{req.Target, req.SceneName, files})
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(content)
+	return "cli-" + hex.EncodeToString(sum[:16])
+}
+
+// Start posts the file list, repeating the request while the gateway asks
+// for that (409 START_IN_PROGRESS, 503 UNAVAILABLE, 429, a network error)
+// when an idempotency key makes the repeat safe.
+func Start(ctx context.Context, client *gateway.Client, req gateway.StartRequest, key string, log *ui.Logger) (gateway.StartAnswer, error) {
+	for attempt := 1; ; attempt++ {
+		answer, err := client.StartUpload(ctx, req, key)
+		if err == nil || key == "" || attempt == maxAttempts || !gateway.IsRetryableBatchError(err) {
+			return answer, err
+		}
+		delay := client.RetryDelay(attempt, err)
+		log.Debug("POST /uploads failed (%v), retrying in %v", err, delay)
+		if err := client.Sleep(ctx, delay); err != nil {
+			return gateway.StartAnswer{}, err
+		}
+	}
+}
+
+// IncompleteError reports that every batch was sent but the gateway still
+// lists files as missing.
+type IncompleteError struct {
+	UploadID  string
+	Remaining int
+	Missing   []string
+}
+
+func (e *IncompleteError) Error() string {
+	named := e.Missing
+	if len(named) > maxMissingNamed {
+		named = append(named[:maxMissingNamed:maxMissingNamed], "...")
+	}
+	if len(named) == 0 {
+		return fmt.Sprintf("upload %s is not complete: the gateway still lists %d files as missing", e.UploadID, e.Remaining)
+	}
+	return fmt.Sprintf("upload %s is not complete: the gateway still lists %d files as missing (%s)", e.UploadID, e.Remaining, strings.Join(named, ", "))
+}
+
+// BatchError is a batch that failed for good; UploadID names the upload so
+// the user can report it.
+type BatchError struct {
+	UploadID string
+	Batch    int
+	Cause    error
+}
+
+func (e *BatchError) Error() string {
+	return fmt.Sprintf("batch %d of upload %s failed: %v", e.Batch, e.UploadID, e.Cause)
+}
+
+func (e *BatchError) Unwrap() error { return e.Cause }
+
+// SendBatches sends every batch to path with at most parallel in flight,
+// retrying a batch the gateway could not take for the moment. It returns the
+// answer of the batch that completed the upload. A batch the gateway refuses
+// (a 4xx) stops the upload: batches in flight finish, no new one starts.
+func SendBatches(ctx context.Context, client *gateway.Client, uploadID, path string, query url.Values, batches [][]LocalFile, parallel int, log *ui.Logger, progress *ui.Progress) (gateway.BatchAnswer, error) {
+	if log == nil {
+		log = ui.New(io.Discard, ui.Options{})
+	}
+	if parallel < 1 {
+		parallel = 1
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var mu sync.Mutex
+	var firstErr error
+	var last gateway.BatchAnswer
+	var completed bool
+	fail := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+		cancel()
+	}
+
+	indices := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < parallel; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range indices {
+				answer, err := sendBatch(ctx, client, path, query, batches[i], progress, log, i+1)
+				if err != nil {
+					fail(&BatchError{UploadID: uploadID, Batch: i + 1, Cause: err})
+					return
+				}
+				mu.Lock()
+				if answer.Completed {
+					completed = true
+				}
+				if answer.Completed || !completed {
+					last = answer
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+dispatch:
+	for i := range batches {
+		select {
+		case indices <- i:
+		case <-ctx.Done():
+			break dispatch
+		}
+	}
+	close(indices)
+	wg.Wait()
+	if firstErr != nil {
+		return gateway.BatchAnswer{}, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return gateway.BatchAnswer{}, err
+	}
+	if !completed {
+		return last, &IncompleteError{UploadID: uploadID, Remaining: last.Remaining, Missing: last.Missing}
+	}
+	return last, nil
+}
+
+func sendBatch(ctx context.Context, client *gateway.Client, path string, query url.Values, batch []LocalFile, progress *ui.Progress, log *ui.Logger, number int) (gateway.BatchAnswer, error) {
+	parts := make([]gateway.Part, 0, len(batch))
+	var bytes int64
+	for _, f := range batch {
+		parts = append(parts, partOf(f))
+		bytes += f.Size
+	}
+	for attempt := 1; ; attempt++ {
+		answer, err := client.PutBatch(ctx, path, query, parts, progress)
+		if err == nil {
+			log.Debug("batch %d: %d files, %d bytes stored; %d remaining", number, len(batch), bytes, answer.Remaining)
+			return answer, nil
+		}
+		if attempt == maxAttempts || ctx.Err() != nil || !gateway.IsRetryableBatchError(err) {
+			return gateway.BatchAnswer{}, err
+		}
+		delay := client.RetryDelay(attempt, err)
+		var gerr *gateway.Error
+		if errors.As(err, &gerr) && gerr.Code == "FINISH_FAILED" {
+			log.Warn("The gateway stored batch %d but could not finish the upload; sending it again in %v", number, delay)
+		} else {
+			log.Debug("batch %d failed (%v), retrying in %v", number, err, delay)
+		}
+		if err := client.Sleep(ctx, delay); err != nil {
+			return gateway.BatchAnswer{}, err
+		}
+	}
+}

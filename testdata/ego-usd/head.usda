@@ -1,0 +1,6 @@
+#usda 1.0
+def Xform "Head" {
+    def Shader "Tex" {
+        asset inputs:file = @Textures/skin.png@
+    }
+}

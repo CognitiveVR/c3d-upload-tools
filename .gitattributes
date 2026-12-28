@@ -13,3 +13,7 @@
 *.jpg binary
 *.jpeg binary
 *.webp binary
+*.usdc binary
+*.usdz binary
+*.usda text eol=lf
+*.usd text eol=lf

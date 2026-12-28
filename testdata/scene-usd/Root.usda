@@ -1,0 +1,12 @@
+#usda 1.0
+(
+    defaultPrim = "Root"
+    subLayers = [@Props/Shield.usda@]
+)
+def Xform "Root" {
+    def Mesh "Floor" {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1)]
+    }
+}
