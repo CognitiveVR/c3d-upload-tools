@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -14,9 +15,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/ego"
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/gateway"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/object"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/scene"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/ui"
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/usd"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/version"
 )
 
@@ -58,6 +61,7 @@ func newSceneUploadCmd(rt *runtime) *cobra.Command {
 	flags.String(sceneNameFlag, "", "scene name; required for a new scene unless settings.json has one")
 	flags.String(sceneIDFlag, "", "upload a new version of this scene")
 	flags.Bool(dryRunFlag, false, "print the request without sending it")
+	addUSDFlags(upload, true)
 	return upload
 }
 
@@ -77,12 +81,25 @@ func runSceneUpload(cmd *cobra.Command, rt *runtime) error {
 		}
 	}
 
+	if isUSD, err := scene.IsUSD(dir); err != nil {
+		return &usageError{message: err.Error()}
+	} else if isUSD {
+		return runSceneUploadUSD(cmd, rt, dir, name, sceneID)
+	}
+	check, _, err := usdOptions(cmd)
+	if err != nil {
+		return err
+	}
+
 	local, err := scene.Plan(dir)
 	if err != nil {
 		return planFailure(rt, err)
 	}
 	for _, warning := range local.Warnings {
 		rt.log.Warn("%s", warning)
+	}
+	if check {
+		return runCheck(cmd, rt, gateway.StartRequest{Target: gateway.Target{Kind: "scene", SceneID: sceneID}, SceneName: orRunTime(name, name), Files: glTFFiles(local.Files.Paths, local.Textures, local.Dir)})
 	}
 	knownName := name
 	if knownName == "" && local.Existing != nil {
@@ -165,14 +182,38 @@ func runSceneUpload(cmd *cobra.Command, rt *runtime) error {
 	return nil
 }
 
+// glTFFiles is the start's file list for a glTF directory: the model files
+// and textures, by name and size.
+func glTFFiles(modelPaths, textures []string, dir string) []gateway.UploadFile {
+	var files []gateway.UploadFile
+	for _, p := range modelPaths {
+		files = append(files, gateway.UploadFile{Path: filepath.Base(p), Size: fileSize(p)})
+	}
+	for _, name := range textures {
+		files = append(files, gateway.UploadFile{Path: name, Size: fileSize(filepath.Join(dir, name))})
+	}
+	return files
+}
+
+func fileSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
 // planFailure shows every model-check finding before the summary, and makes
 // any planning failure a usage error.
 func planFailure(rt *runtime, err error) error {
 	var sceneCheck *scene.CheckError
 	var objectCheck *object.CheckError
 	var egoCheck *ego.CheckError
+	var usdCheck *usd.CheckError
 	var warnings, errs []string
 	switch {
+	case errors.As(err, &usdCheck):
+		warnings, errs = usdCheck.Warnings, usdCheck.Errors()
 	case errors.As(err, &sceneCheck):
 		warnings, errs = sceneCheck.Warnings, sceneCheck.Errors
 	case errors.As(err, &objectCheck):
