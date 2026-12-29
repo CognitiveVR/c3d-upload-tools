@@ -267,7 +267,28 @@ func TestSceneUploadUSDBatchFailureNamesTheUpload(t *testing.T) {
 	if !strings.Contains(got.stderr, "Batch 1 of upload "+uploads[0].UploadID+" failed") || !strings.Contains(got.stderr, "Root.usda is not OpenUSD.") {
 		t.Errorf("stderr = %q", got.stderr)
 	}
+	lines := strings.Split(strings.TrimRight(got.stderr, "\n"), "\n")
+	var record map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &record); err != nil || record["error"] != "files_rejected" || record["code"] != "FILE_INVALID" {
+		t.Errorf("record = %v (%v)", record, err)
+	}
 	assertNoSettingsFile(t, dir)
+}
+
+func TestSceneUploadUSDCheckOnAnUnknownSceneExitsThree(t *testing.T) {
+	startFake(t)
+	got := runCommand(t, "scene", "upload", "--scene-dir", usdDir(t, "scene-usd"), "--scene-id", "no-such-scene", "--check")
+	if got.code != 3 || !strings.Contains(got.stderr, "not found in the project") {
+		t.Errorf("exit %d, stderr %q", got.code, got.stderr)
+	}
+}
+
+func TestSceneUploadCheckOnAGLTFSceneNeedsASceneName(t *testing.T) {
+	fake := startFake(t)
+	got := runCommand(t, "scene", "upload", "--scene-dir", sceneDir(t, "scene-glb"), "--check")
+	if got.code != 4 || len(fake.Requests()) != 0 {
+		t.Errorf("exit %d, %d requests, stderr %q", got.code, len(fake.Requests()), got.stderr)
+	}
 }
 
 func TestObjectUploadUSDSingleFlowSavesTheManifest(t *testing.T) {

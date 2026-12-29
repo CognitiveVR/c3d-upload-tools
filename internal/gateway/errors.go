@@ -187,7 +187,12 @@ func newStatusError(method, path string, status int, body []byte, contentType st
 	e.Kind = classify(path, status, strings.TrimSpace(e.Body), preflighted)
 	if je, ok := jsonErrorOf(body); ok {
 		e.Code, e.Message, e.Findings, e.FindingsTruncated = je.Code, je.Message, je.Errors, je.ErrorsTruncated
-		if kind, ok := kindOfCode(je.Code, status); ok && e.Kind != KeyExpired {
+		kind, ok := kindOfCode(je.Code, status)
+		// the upload routes give the key check's empty 401 a JSON body
+		if je.Code == "UNAUTHORIZED" && preflighted && isSceneScoped(path) {
+			kind, ok = SceneNotAccessible, true
+		}
+		if ok && e.Kind != KeyExpired {
 			e.Kind = kind
 		}
 	}
@@ -371,7 +376,7 @@ func isSceneScoped(path string) bool {
 		return false
 	}
 	switch seg[0] {
-	case "scenes", "objects", "versions":
+	case "scenes", "objects", "versions", "uploads":
 		return true
 	}
 	return false

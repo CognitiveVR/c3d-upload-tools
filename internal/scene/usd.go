@@ -142,11 +142,11 @@ func UploadUSD(ctx context.Context, client *gateway.Client, plan *USDUploadPlan,
 			path += "?" + query.Encode()
 		}
 		if !isSceneRoute(path, sceneID == "") {
-			return result, fmt.Errorf("the gateway answered the route %s for this upload; expected %s", path, UploadPath(sceneID))
+			return Result{}, fmt.Errorf("the gateway answered the route %s for this upload; expected %s", path, UploadPath(sceneID))
 		}
 		resp, err := client.PostMultipart(ctx, path, nil, plan.Parts, progress)
 		if err != nil {
-			return result, err
+			return Result{}, err
 		}
 		progress.Done()
 		return accepted(ctx, client, resp, result, plan.Local.Dir(), plan.SettingsBytes, previousLatest, log)

@@ -181,8 +181,10 @@ func usdUploadFailure(ctx context.Context, err error, uploadID string, fileCount
 	case errors.As(err, &batch):
 		var gerr *gateway.Error
 		if errors.As(err, &gerr) {
-			return &codedError{code: gateway.ExitCode(gerr), kind: gerr.Kind.String(), statusCode: gerr.StatusCode,
-				message: fmt.Sprintf("Batch %d of upload %s failed: %s", batch.Batch, batch.UploadID, gerr.UserMessage())}
+			// the gateway's error with its code and findings, naming the batch
+			named := *gerr
+			named.Message = fmt.Sprintf("Batch %d of upload %s failed: %s", batch.Batch, batch.UploadID, gerr.Message)
+			return &named
 		}
 		return &codedError{code: exitFailure, kind: "error", message: batch.Error()}
 	}

@@ -117,7 +117,7 @@ func (c *Client) StartUpload(ctx context.Context, req StartRequest, idempotencyK
 	}
 	resp, err := c.postJSON(ctx, uploadsPath, nil, req, header)
 	if err != nil {
-		return StartAnswer{}, err
+		return StartAnswer{}, c.sceneScoped(err, req)
 	}
 	var answer StartAnswer
 	if err := json.Unmarshal(resp.Body, &answer); err != nil {
@@ -133,7 +133,7 @@ func (c *Client) StartUpload(ctx context.Context, req StartRequest, idempotencyK
 func (c *Client) ValidateUpload(ctx context.Context, req StartRequest) (ValidateAnswer, error) {
 	resp, err := c.postJSON(ctx, uploadsValidatePath, nil, req, nil)
 	if err != nil {
-		return ValidateAnswer{}, err
+		return ValidateAnswer{}, c.sceneScoped(err, req)
 	}
 	var answer ValidateAnswer
 	if err := json.Unmarshal(resp.Body, &answer); err != nil {
@@ -195,6 +195,17 @@ func RouteSegments(path string) []string {
 		segs = append(segs, seg)
 	}
 	return segs
+}
+
+// sceneScoped reads a 401 to a start or validate that names a scene as the
+// scene check's refusal, as on the asset routes: the key itself passed the
+// preflight.
+func (c *Client) sceneScoped(err error, req StartRequest) error {
+	var gerr *Error
+	if req.Target.SceneID != "" && c.preflighted.Load() && errors.As(err, &gerr) && gerr.Kind == Unauthorized && gerr.Code == "UNAUTHORIZED" {
+		gerr.Kind = SceneNotAccessible
+	}
+	return err
 }
 
 // IsRetryableBatchError reports a batch or start failure that a later

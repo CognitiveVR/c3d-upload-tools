@@ -209,6 +209,16 @@ func TestUploadUSDSingleFlowOfAnExistingSceneWaitsForTheVersion(t *testing.T) {
 	}
 }
 
+func TestUploadUSDSingleFlowFailureReportsNoResult(t *testing.T) {
+	fake := fakegateway.New(t)
+	fake.FailRoute("POST /v0/scenes", http.StatusInternalServerError, "", nil)
+	plan := finalizedUSD(t, copyTree(t, "scene-usd"), "Lobby")
+	result, err := UploadUSD(context.Background(), noSleepClient(t, fake), plan, "", 0, USDOptions{}, nil, nil)
+	if err == nil || result.SceneID != "" || result.Flow != "" || result.VersionNumber != 0 {
+		t.Errorf("result = %+v, err = %v", result, err)
+	}
+}
+
 func TestUploadUSDSingleFlowDroppedPartIsReported(t *testing.T) {
 	fake := fakegateway.New(t)
 	fake.DropPart("Props/Shield.usda")

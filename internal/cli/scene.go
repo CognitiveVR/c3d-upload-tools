@@ -98,15 +98,15 @@ func runSceneUpload(cmd *cobra.Command, rt *runtime) error {
 	for _, warning := range local.Warnings {
 		rt.log.Warn("%s", warning)
 	}
-	if check {
-		return runCheck(cmd, rt, gateway.StartRequest{Target: gateway.Target{Kind: "scene", SceneID: sceneID}, SceneName: orRunTime(name, name), Files: glTFFiles(local.Files.Paths, local.Textures, local.Dir)})
-	}
 	knownName := name
 	if knownName == "" && local.Existing != nil {
 		knownName = local.Existing.SceneName
 	}
 	if sceneID == "" && knownName == "" {
 		return &usageError{message: scene.ErrNoSceneName.Error()}
+	}
+	if check {
+		return runCheck(cmd, rt, gateway.StartRequest{Target: gateway.Target{Kind: "scene", SceneID: sceneID}, SceneName: orRunTime(knownName, knownName), Files: glTFFiles(local.Files.Paths, local.Textures, local.Dir)})
 	}
 	if sceneID != "" && !flags.Changed(sceneIDFlag) {
 		rt.log.Info("Uploading a new version of scene %s (scene id from configuration; pass --%s without C3D_SCENE_ID to create a new scene)",
