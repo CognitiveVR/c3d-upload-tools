@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/fakegateway"
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/gateway"
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/usd"
 )
 
@@ -69,6 +71,21 @@ func TestPlanUSDRefusesABigEgoJSONAndABadSlot(t *testing.T) {
 	}
 	if _, err := PlanUSD(copyTree(t, "ego-usd"), "Head"); err == nil || !strings.Contains(err.Error(), "invalid slot") {
 		t.Errorf("bad slot: %v", err)
+	}
+}
+
+func TestUploadUSDFollowsTheGatewaysSceneID(t *testing.T) {
+	fake := fakegateway.New(t)
+	fake.AddScene(fakegateway.Scene{ID: "p12-" + egoSceneID, SDKFacingID: egoSceneID, Versions: []fakegateway.Version{{ID: 1, VersionNumber: 1}}})
+	plan, err := PlanUSD(copyTree(t, "ego-usd"), "head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UploadUSD(context.Background(), gateway.New(fake.URL(), fake.Key(), "test", nil), plan, egoSceneID, 1, "cli-go-vtest", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if reqs := fake.Requests(); len(reqs) != 2 || reqs[1].Path != "/v0/scenes/p12-"+egoSceneID+"/egos/head" {
+		t.Fatalf("requests = %+v", reqs)
 	}
 }
 

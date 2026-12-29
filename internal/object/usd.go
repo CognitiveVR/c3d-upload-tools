@@ -109,7 +109,7 @@ func UploadUSD(ctx context.Context, client *gateway.Client, plan *USDPlan, scene
 
 	if answer.Flow == gateway.FlowSingle {
 		log.Info("The gateway takes this upload in one request")
-		if path != UploadPath(sceneID, plan.Mesh) {
+		if seg := gateway.RouteSegments(path); len(seg) != 3 || seg[0] != "objects" || seg[1] == "" || seg[2] != plan.Mesh {
 			return result, fmt.Errorf("the gateway answered the route %s for this upload; expected %s", path, UploadPath(sceneID, plan.Mesh))
 		}
 		if _, err := client.PostMultipart(ctx, path, query, plan.Parts, progress); err != nil {

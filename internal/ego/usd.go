@@ -98,7 +98,7 @@ func UploadUSD(ctx context.Context, client *gateway.Client, plan *USDPlan, scene
 	if err != nil {
 		return UploadResult{}, err
 	}
-	if path != SlotPath(sceneID, plan.Slot) {
+	if seg := gateway.RouteSegments(path); len(seg) != 4 || seg[0] != "scenes" || seg[1] == "" || seg[2] != "egos" || seg[3] != plan.Slot {
 		return UploadResult{}, fmt.Errorf("the gateway answered the route %s for this upload; expected %s", path, SlotPath(sceneID, plan.Slot))
 	}
 	if _, err := client.PostMultipart(ctx, path, query, plan.Parts, progress); err != nil {

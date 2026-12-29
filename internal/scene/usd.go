@@ -141,7 +141,7 @@ func UploadUSD(ctx context.Context, client *gateway.Client, plan *USDUploadPlan,
 		if len(query) > 0 {
 			path += "?" + query.Encode()
 		}
-		if path != UploadPath(sceneID) {
+		if !isSceneRoute(path, sceneID == "") {
 			return result, fmt.Errorf("the gateway answered the route %s for this upload; expected %s", path, UploadPath(sceneID))
 		}
 		resp, err := client.PostMultipart(ctx, path, nil, plan.Parts, progress)
@@ -181,6 +181,18 @@ func UploadUSD(ctx context.Context, client *gateway.Client, plan *USDUploadPlan,
 		log.Warn("The upload is complete, but settings.json could not be written to %s: %v", plan.Local.Local.Dir, err)
 	}
 	return result, nil
+}
+
+// isSceneRoute reports whether path is the create route (newScene) or the
+// update route of a scene. The gateway names the scene by the id it stores
+// it under, which may differ from the id the user gave, so the id itself is
+// not compared.
+func isSceneRoute(path string, newScene bool) bool {
+	seg := gateway.RouteSegments(path)
+	if newScene {
+		return len(seg) == 1 && seg[0] == "scenes"
+	}
+	return len(seg) == 2 && seg[0] == "scenes" && seg[1] != ""
 }
 
 // ScreenshotPath is the route that replaces a version's screenshot.

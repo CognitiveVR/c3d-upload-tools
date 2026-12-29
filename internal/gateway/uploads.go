@@ -175,12 +175,26 @@ func (c *Client) RelativeNext(next string) (string, url.Values, error) {
 	if u.Host != "" && !strings.EqualFold(u.Host, base.Host) {
 		return "", nil, fmt.Errorf("the gateway answered a next URL on another host, %s; refusing to send the API key there", u.Host)
 	}
-	basePath := strings.TrimRight(base.Path, "/")
-	rest, ok := strings.CutPrefix(u.Path, basePath)
+	basePath := strings.TrimRight(base.EscapedPath(), "/")
+	rest, ok := strings.CutPrefix(u.EscapedPath(), basePath)
 	if !ok || !strings.HasPrefix(rest, "/") {
 		return "", nil, fmt.Errorf("the gateway answered a next URL outside its API, %q", next)
 	}
 	return rest, u.Query(), nil
+}
+
+// RouteSegments splits an escaped route path into its decoded segments:
+// "/objects/s/Blue%20Shield" gives ["objects", "s", "Blue Shield"]. A
+// segment that does not decode is kept as sent.
+func RouteSegments(path string) []string {
+	var segs []string
+	for _, seg := range strings.Split(strings.Trim(path, "/"), "/") {
+		if decoded, err := url.PathUnescape(seg); err == nil {
+			seg = decoded
+		}
+		segs = append(segs, seg)
+	}
+	return segs
 }
 
 // IsRetryableBatchError reports a batch or start failure that a later

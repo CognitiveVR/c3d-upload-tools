@@ -557,9 +557,11 @@ func (s *Server) replaceScreenshot(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// findSceneLocked finds a scene by the id the gateway stores it under or by
+// its SDK-facing id, as the gateway's key check accepts both.
 func (s *Server) findSceneLocked(id string) *Scene {
 	for i := range s.scenes {
-		if s.scenes[i].ID == id {
+		if s.scenes[i].ID == id || (s.scenes[i].SDKFacingID != "" && s.scenes[i].SDKFacingID == id) {
 			return &s.scenes[i]
 		}
 	}

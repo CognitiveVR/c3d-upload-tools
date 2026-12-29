@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -462,14 +463,14 @@ func (s *Server) flowOf(req uploadRequest, format string, thresholds batchedThre
 func singleURL(req uploadRequest, sceneID string, version int) string {
 	switch req.Target.Kind {
 	case "object":
-		return "/v0/objects/" + sceneID + "/" + req.Target.ObjectID + "?version=" + strconv.Itoa(version)
+		return "/v0/objects/" + url.PathEscape(sceneID) + "/" + url.PathEscape(req.Target.ObjectID) + "?version=" + strconv.Itoa(version)
 	case "ego":
-		return "/v0/scenes/" + sceneID + "/egos/" + req.Target.Key + "?version=" + strconv.Itoa(version)
+		return "/v0/scenes/" + url.PathEscape(sceneID) + "/egos/" + url.PathEscape(req.Target.Key) + "?version=" + strconv.Itoa(version)
 	}
 	if sceneID == "" {
 		return "/v0/scenes"
 	}
-	return "/v0/scenes/" + sceneID
+	return "/v0/scenes/" + url.PathEscape(sceneID)
 }
 
 func fingerprintOf(req uploadRequest, sceneID string) string {

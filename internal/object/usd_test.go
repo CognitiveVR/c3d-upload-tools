@@ -124,6 +124,23 @@ func TestUploadUSDSingleFlowPostsToTheObjectRouteWithTheManifest(t *testing.T) {
 	}
 }
 
+func TestUploadUSDSingleFlowTakesAnEscapedMeshNameAndTheGatewaysSceneID(t *testing.T) {
+	fake := fakegateway.New(t)
+	fake.AddScene(fakegateway.Scene{ID: "p12-scene-1", SDKFacingID: "scene-1", Versions: []fakegateway.Version{{ID: 1, VersionNumber: 1}}})
+	client := newClient(t, fake)
+	plan, err := PlanUSD(copyTree(t, "object-usd"), "Blue Shield (v2)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UploadUSD(context.Background(), client, plan, "scene-1", 1, USDOptions{SDKVersion: "cli-go-vtest"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fake.Requests()
+	if len(reqs) != 2 || reqs[1].Path != "/v0/objects/p12-scene-1/Blue Shield (v2)" || reqs[1].RawPath != "/v0/objects/p12-scene-1/Blue%20Shield%20%28v2%29" {
+		t.Fatalf("requests = %+v", reqs)
+	}
+}
+
 func TestUploadUSDBatchedFlowSendsBatchesAndSkipsTheThumbnail(t *testing.T) {
 	fake, client := usdFake(t)
 	fake.SetBatchedThresholds(2, 1<<30, 500<<20)

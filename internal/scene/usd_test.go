@@ -447,6 +447,39 @@ func TestUploadUSDRefusesANextURLOffTheExpectedRoute(t *testing.T) {
 	if _, _, err := client.RelativeNext("https://other.example/v0/scenes"); err == nil {
 		t.Error("another host accepted")
 	}
+	for _, tc := range []struct {
+		path     string
+		newScene bool
+		want     bool
+	}{
+		{"/scenes", true, true},
+		{"/scenes/p12-abc", true, false},
+		{"/scenes/p12-abc", false, true},
+		{"/scenes", false, false},
+		{"/scenes/abc/egos/head", false, false},
+		{"/objects/abc", false, false},
+	} {
+		if got := isSceneRoute(tc.path, tc.newScene); got != tc.want {
+			t.Errorf("isSceneRoute(%q, new=%v) = %v", tc.path, tc.newScene, got)
+		}
+	}
+}
+
+func TestUploadUSDSingleFlowFollowsTheGatewaysSceneID(t *testing.T) {
+	fastPolling(t)
+	fake := fakegateway.New(t)
+	fake.AddScene(fakegateway.Scene{ID: "p12-" + testSceneID, SDKFacingID: testSceneID, SceneName: "Lobby", Versions: []fakegateway.Version{{ID: 1, VersionNumber: 1}}})
+	plan := finalizedUSD(t, copyTree(t, "scene-usd"), "Lobby")
+	result, err := UploadUSD(context.Background(), newClient(t, fake), plan, testSceneID, 1, USDOptions{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SceneID != testSceneID || result.VersionNumber != 2 {
+		t.Errorf("result = %+v", result)
+	}
+	if sent := posts(fake); sent[1].Path != "/v0/scenes/p12-"+testSceneID {
+		t.Errorf("upload went to %s", sent[1].Path)
+	}
 }
 
 func TestUploadUSDBatchedRefusesToReplayACompletedUpload(t *testing.T) {

@@ -308,3 +308,15 @@ func TestBytesPartWithoutAFilenameIsAFormField(t *testing.T) {
 		t.Error("field content missing")
 	}
 }
+
+func TestRouteSegmentsDecodeTheGatewaysEscaping(t *testing.T) {
+	got := RouteSegments("/objects/p12-abc/Blue%20Shield%20%28v2%29")
+	if want := []string{"objects", "p12-abc", "Blue Shield (v2)"}; !slices.Equal(got, want) {
+		t.Errorf("segments = %q, want %q", got, want)
+	}
+	client := New("https://data.c3ddev.com/v0", "k", "test", nil)
+	path, query, err := client.RelativeNext("https://data.c3ddev.com/v0/objects/s/My%20Chair?version=3")
+	if err != nil || path != "/objects/s/My%20Chair" || query.Get("version") != "3" {
+		t.Errorf("RelativeNext = %q %v %v", path, query, err)
+	}
+}
