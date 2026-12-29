@@ -165,8 +165,12 @@ func orRunTime(name, known string) string {
 func usdUploadFailure(ctx context.Context, err error, uploadID string, fileCount int) error {
 	var notVisible *scene.VersionNotVisibleError
 	var incomplete *usd.IncompleteError
+	var completed *usd.CompletedError
 	var batch *usd.BatchError
 	switch {
+	case errors.As(err, &completed):
+		return &codedError{code: exitFailure, kind: "upload_already_completed",
+			message: completed.Error() + ". The files are unchanged since that upload; edit one or upload into another version."}
 	case errors.As(err, &notVisible):
 		return &codedError{code: exitFailure, kind: "version_not_visible", message: notVisibleMessage(notVisible)}
 	case errors.As(err, &incomplete):

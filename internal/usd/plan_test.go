@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/cognitivevr/c3d-upload-tools/v2/internal/gateway"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // copyFixture copies testdata/<name> and its subdirectories into a fresh
@@ -393,5 +395,39 @@ func TestManifestJSONIsStable(t *testing.T) {
 	part := ManifestPart(nil)
 	if part.Field != ManifestField || part.Filename != "" || part.ContentType != "application/json" || part.Size != int64(len(`{"files":[]}`)) {
 		t.Errorf("part = %+v", part)
+	}
+}
+
+func TestIdempotencyKeyFollowsTheFilesNotTheirOrder(t *testing.T) {
+	now := time.Now()
+	a := LocalFile{FileEntry: FileEntry{Path: "Root.usda", Size: 10}, ModTime: now}
+	b := LocalFile{FileEntry: FileEntry{Path: "Props/x.usda", Size: 20}, ModTime: now}
+	req := gateway.StartRequest{Target: gateway.Target{Kind: "scene"}, SceneName: "S"}
+	key := IdempotencyKey(req, []LocalFile{a, b})
+	if !strings.HasPrefix(key, "cli-") || len(key) != 4+32 {
+		t.Fatalf("key = %q", key)
+	}
+	if IdempotencyKey(req, []LocalFile{b, a}) != key {
+		t.Error("order changed the key")
+	}
+	touched := a
+	touched.ModTime = now.Add(time.Second)
+	if IdempotencyKey(req, []LocalFile{touched, b}) == key {
+		t.Error("a changed modification time kept the key")
+	}
+	grown := a
+	grown.Size++
+	if IdempotencyKey(req, []LocalFile{grown, b}) == key {
+		t.Error("a changed size kept the key")
+	}
+	other := req
+	other.SceneName = "T"
+	if IdempotencyKey(other, []LocalFile{a, b}) == key {
+		t.Error("another scene name kept the key")
+	}
+	other = req
+	other.Target.SceneID = "s"
+	if IdempotencyKey(other, []LocalFile{a, b}) == key {
+		t.Error("another target kept the key")
 	}
 }

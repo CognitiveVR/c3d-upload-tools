@@ -126,7 +126,7 @@ func UploadUSD(ctx context.Context, client *gateway.Client, plan *USDUploadPlan,
 	}
 	defer progress.Abort()
 	req := plan.StartRequest(sceneID)
-	answer, err := usd.Start(ctx, client, req, usd.IdempotencyKey(req), log)
+	answer, err := usd.Start(ctx, client, req, usd.IdempotencyKey(req, plan.Local.Local.Files), log)
 	if err != nil {
 		return Result{}, err
 	}

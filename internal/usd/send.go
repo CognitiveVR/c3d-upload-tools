@@ -35,22 +35,29 @@ func StartFiles(plan *Plan) []gateway.UploadFile {
 	return files
 }
 
-// IdempotencyKey identifies what a start asks for, whatever order the files
-// are listed in, so a repeated start after a lost answer continues the same
-// upload instead of creating a second scene or version.
-func IdempotencyKey(req gateway.StartRequest) string {
-	files := append([]gateway.UploadFile(nil), req.Files...)
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].Path != files[j].Path {
-			return files[i].Path < files[j].Path
-		}
-		return files[i].Size < files[j].Size
-	})
+type keyedFile struct {
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"modTime"`
+}
+
+// IdempotencyKey identifies what a start asks for: the target, the scene
+// name, and each file's path, size and modification time, whatever order
+// the files are listed in. A repeated start after a lost answer or an
+// interruption then continues the same upload instead of creating a second
+// scene or version, while a file edited in place, even to the same size,
+// gives a new key and a new upload.
+func IdempotencyKey(req gateway.StartRequest, files []LocalFile) string {
+	keyed := make([]keyedFile, len(files))
+	for i, f := range files {
+		keyed[i] = keyedFile{Path: f.Path, Size: f.Size, ModTime: f.ModTime.UnixNano()}
+	}
+	sort.Slice(keyed, func(i, j int) bool { return keyed[i].Path < keyed[j].Path })
 	content, err := json.Marshal(struct {
-		Target    gateway.Target       `json:"target"`
-		SceneName string               `json:"sceneName"`
-		Files     []gateway.UploadFile `json:"files"`
-	}{req.Target, req.SceneName, files})
+		Target    gateway.Target `json:"target"`
+		SceneName string         `json:"sceneName"`
+		Files     []keyedFile    `json:"files"`
+	}{req.Target, req.SceneName, keyed})
 	if err != nil {
 		panic(err)
 	}
@@ -58,12 +65,29 @@ func IdempotencyKey(req gateway.StartRequest) string {
 	return "cli-" + hex.EncodeToString(sum[:16])
 }
 
+// CompletedError reports a start the gateway answered with an upload it
+// had already completed: the key matched an earlier run, so this run's
+// files would go nowhere.
+type CompletedError struct {
+	UploadID string
+	SceneID  string
+	Version  int
+}
+
+func (e *CompletedError) Error() string {
+	return fmt.Sprintf("the gateway already completed upload %s of scene %s version %d with these files; nothing was sent", e.UploadID, e.SceneID, e.Version)
+}
+
 // Start posts the file list, repeating the request while the gateway asks
 // for that (409 START_IN_PROGRESS, 503 UNAVAILABLE, 429, a network error)
-// when an idempotency key makes the repeat safe.
+// when an idempotency key makes the repeat safe. A batched answer that is
+// already completed is a *CompletedError.
 func Start(ctx context.Context, client *gateway.Client, req gateway.StartRequest, key string, log *ui.Logger) (gateway.StartAnswer, error) {
 	for attempt := 1; ; attempt++ {
 		answer, err := client.StartUpload(ctx, req, key)
+		if err == nil && answer.Flow == gateway.FlowBatched && answer.Completed {
+			return answer, &CompletedError{UploadID: answer.UploadID, SceneID: answer.SceneID, Version: answer.Version}
+		}
 		if err == nil || key == "" || attempt == maxAttempts || !gateway.IsRetryableBatchError(err) {
 			return answer, err
 		}
@@ -189,6 +213,9 @@ func sendBatch(ctx context.Context, client *gateway.Client, path string, query u
 	}
 	for attempt := 1; ; attempt++ {
 		answer, err := client.PutBatch(ctx, path, query, parts, progress)
+		if err == nil && answer.Stored == 0 && len(batch) > 0 {
+			return gateway.BatchAnswer{}, fmt.Errorf("the gateway stored none of the %d files of batch %d (upload %s completed earlier)", len(batch), number, answer.UploadID)
+		}
 		if err == nil {
 			log.Debug("batch %d: %d files, %d bytes stored; %d remaining", number, len(batch), bytes, answer.Remaining)
 			return answer, nil

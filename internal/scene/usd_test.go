@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -445,5 +446,57 @@ func TestUploadUSDRefusesANextURLOffTheExpectedRoute(t *testing.T) {
 	client := gateway.New("https://data.c3ddev.com/v0", "k", "test", nil)
 	if _, _, err := client.RelativeNext("https://other.example/v0/scenes"); err == nil {
 		t.Error("another host accepted")
+	}
+}
+
+func TestUploadUSDBatchedRefusesToReplayACompletedUpload(t *testing.T) {
+	fake := batchedFake(t)
+	dir := copyTree(t, "scene-usd")
+	addLayers(t, dir, 2)
+	plan := finalizedUSD(t, dir, "Big Scene")
+	client := newClient(t, fake)
+	first, err := UploadUSD(context.Background(), client, plan, "", 0, USDOptions{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = UploadUSD(context.Background(), client, plan, "", 0, USDOptions{}, nil, nil)
+	var completed *usd.CompletedError
+	if !errors.As(err, &completed) || completed.UploadID != first.UploadID || completed.SceneID != first.SceneID || completed.Version != 1 {
+		t.Fatalf("repeat: %v", err)
+	}
+	if n := len(fake.BatchedUploads()); n != 1 {
+		t.Errorf("%d uploads, want the first alone", n)
+	}
+
+	// A file edited in place gets a new key, so the gateway starts afresh.
+	later := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(filepath.Join(dir, "Root.usda"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	plan = finalizedUSD(t, dir, "Big Scene")
+	second, err := UploadUSD(context.Background(), client, plan, "", 0, USDOptions{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.UploadID == first.UploadID || len(fake.BatchedUploads()) != 2 {
+		t.Errorf("second = %+v, uploads %d", second, len(fake.BatchedUploads()))
+	}
+}
+
+func TestSendBatchesRefusesABatchTheGatewayStoredNothingOf(t *testing.T) {
+	fake := batchedFake(t)
+	dir := copyTree(t, "scene-usd")
+	addLayers(t, dir, 2)
+	plan := finalizedUSD(t, dir, "Big Scene")
+	client := newClient(t, fake)
+	first, err := UploadUSD(context.Background(), client, plan, "", 0, USDOptions{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/uploads/" + first.SceneID + "/" + first.UploadID + "/files"
+	_, err = usd.SendBatches(context.Background(), client, first.UploadID, path, url.Values{"version": {"1"}}, [][]usd.LocalFile{plan.Local.Local.Files}, 1, nil, nil)
+	var batch *usd.BatchError
+	if !errors.As(err, &batch) || !strings.Contains(err.Error(), "stored none of the") {
+		t.Errorf("err = %v", err)
 	}
 }

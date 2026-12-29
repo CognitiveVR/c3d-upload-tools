@@ -384,3 +384,18 @@ func TestGLTFUploadsStillWorkBesideUSD(t *testing.T) {
 		}
 	}
 }
+
+func TestSceneUploadUSDRepeatedAfterCompletionExitsOne(t *testing.T) {
+	fake := startFake(t)
+	fake.SetBatchedThresholds(2, 1<<30, 500<<20)
+	dir := usdDir(t, "scene-usd")
+	addUSDLayers(t, dir, "Props", 2)
+	args := []string{"scene", "upload", "--scene-dir", dir, "--scene-name", "Big", "--format", "json"}
+	if got := runCommand(t, args...); got.code != 0 {
+		t.Fatalf("first: exit %d, stderr %q", got.code, got.stderr)
+	}
+	got := runCommand(t, args...)
+	if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, `"error":"upload_already_completed"`) || !strings.Contains(got.stderr, "nothing was sent") {
+		t.Errorf("repeat: exit %d, stdout %q, stderr %q", got.code, got.stdout, got.stderr)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/cognitivevr/c3d-upload-tools/v2/internal/model"
 )
@@ -26,6 +27,7 @@ type LocalFile struct {
 	FileEntry
 	AbsPath string
 	Dir     string
+	ModTime time.Time
 }
 
 // Extensions are the OpenUSD extensions, without the dot.
@@ -134,7 +136,7 @@ func Walk(dir string) (files []LocalFile, skipped []string, warnings []string, e
 		if err != nil {
 			return err
 		}
-		files = append(files, LocalFile{FileEntry: FileEntry{Path: slash, Size: info.Size()}, AbsPath: path, Dir: dir})
+		files = append(files, LocalFile{FileEntry: FileEntry{Path: slash, Size: info.Size()}, AbsPath: path, Dir: dir, ModTime: info.ModTime()})
 		return nil
 	})
 	if err != nil {
