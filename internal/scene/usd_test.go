@@ -483,7 +483,7 @@ func TestUploadUSDBatchedRefusesToReplayACompletedUpload(t *testing.T) {
 	}
 }
 
-func TestSendBatchesRefusesABatchTheGatewayStoredNothingOf(t *testing.T) {
+func TestSendBatchesAcceptsAnUploadTheGatewayFinishedEarlier(t *testing.T) {
 	fake := batchedFake(t)
 	dir := copyTree(t, "scene-usd")
 	addLayers(t, dir, 2)
@@ -493,10 +493,63 @@ func TestSendBatchesRefusesABatchTheGatewayStoredNothingOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the answer to the last batch was lost and the batch is sent again
 	path := "/uploads/" + first.SceneID + "/" + first.UploadID + "/files"
-	_, err = usd.SendBatches(context.Background(), client, first.UploadID, path, url.Values{"version": {"1"}}, [][]usd.LocalFile{plan.Local.Local.Files}, 1, nil, nil)
-	var batch *usd.BatchError
-	if !errors.As(err, &batch) || !strings.Contains(err.Error(), "stored none of the") {
-		t.Errorf("err = %v", err)
+	answer, err := usd.SendBatches(context.Background(), client, first.UploadID, path, url.Values{"version": {"1"}}, [][]usd.LocalFile{plan.Local.Local.Files}, 1, nil, nil)
+	if err != nil || !answer.Completed || answer.Stored != 0 {
+		t.Errorf("answer = %+v, err = %v", answer, err)
+	}
+}
+
+func TestUploadUSDBatchedResumesAfterAnInterruption(t *testing.T) {
+	fake := batchedFake(t)
+	dir := copyTree(t, "scene-usd")
+	addLayers(t, dir, 4)
+	plan := finalizedUSD(t, dir, "Big Scene")
+	ctx, cancel := context.WithCancel(context.Background())
+	puts := 0
+	fake.OnRoute("PUT /v0/uploads/{sceneId}/{uploadId}/files", func() {
+		puts++
+		if puts == 3 {
+			cancel()
+		}
+	})
+	opts := USDOptions{Parallel: 1, Limits: gateway.Limits{RecommendedBatchFiles: 1}}
+	interrupted, err := UploadUSD(ctx, newClient(t, fake), plan, "", 0, opts, nil, nil)
+	if err == nil {
+		t.Fatal("not interrupted")
+	}
+
+	// the same files again: the start replays the upload, and every batch is
+	// sent again; the ones the gateway already holds answer stored 0 once the
+	// upload is complete
+	result, err := UploadUSD(context.Background(), newClient(t, fake), plan, "", 0, opts, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploads := fake.BatchedUploads()
+	if result.UploadID != interrupted.UploadID || len(uploads) != 1 || !uploads[0].Completed || result.VersionNumber != 1 {
+		t.Errorf("result = %+v, uploads = %+v", result, uploads)
+	}
+	if got := readSettings(t, dir); !bytes.Equal(got, plan.SettingsBytes) {
+		t.Errorf("settings.json = %q", got)
+	}
+}
+
+func TestUploadUSDBatchedWaitsWhileTheGatewayFinishes(t *testing.T) {
+	fake := batchedFake(t)
+	fake.HoldFinishOnce()
+	dir := copyTree(t, "scene-usd")
+	addLayers(t, dir, 2)
+	plan := finalizedUSD(t, dir, "Big Scene")
+	puts := 0
+	fake.OnRoute("PUT /v0/uploads/{sceneId}/{uploadId}/files", func() { puts++ })
+	result, err := UploadUSD(context.Background(), noSleepClient(t, fake), plan, "", 0, USDOptions{Parallel: 1}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the one batch was answered finishing, then sent again and found complete
+	if !fake.BatchedUploads()[0].Completed || result.UploadID == "" || puts != 2 {
+		t.Errorf("result = %+v, %d PUTs", result, puts)
 	}
 }

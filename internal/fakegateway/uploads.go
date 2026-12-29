@@ -67,6 +67,9 @@ type batchedUpload struct {
 	stored     map[string]bool
 	batches    [][]string
 	completed  bool
+	// finishPending is a finish held by HoldFinishOnce: the next PUT finds
+	// the upload completed.
+	finishPending bool
 }
 
 // RecordedBatchedUpload is a batched upload as the fake holds it: its file
@@ -145,6 +148,15 @@ func (s *Server) FailBatchOnce(status int, code string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.batchFailures = append(s.batchFailures, jsonFailure{status: status, code: code})
+}
+
+// HoldFinishOnce answers the next batch that stores the last listed file
+// with finishing instead of completed, as the gateway does while another
+// request holds the finish; the PUT after that finds the upload completed.
+func (s *Server) HoldFinishOnce() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdFinish++
 }
 
 // DropPart makes the next single-request upload behave as if the part named
@@ -584,6 +596,10 @@ func (s *Server) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "Unknown upload '"+r.PathValue("uploadId")+"'.", nil, false, false)
 		return
 	}
+	if upload.finishPending {
+		upload.finishPending = false
+		s.completeLocked(upload)
+	}
 	if upload.completed {
 		writeJSON(w, batchAnswer(upload, 0))
 		return
@@ -636,12 +652,24 @@ func (s *Server) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(upload.stored) == len(upload.files) {
-		upload.completed = true
-		if upload.kind == "object" {
-			s.recordBatchedObjectLocked(upload)
+		if s.holdFinish > 0 {
+			s.holdFinish--
+			upload.finishPending = true
+			answer := batchAnswer(upload, len(rec.Parts))
+			answer["finishing"] = true
+			writeJSON(w, answer)
+			return
 		}
+		s.completeLocked(upload)
 	}
 	writeJSON(w, batchAnswer(upload, len(rec.Parts)))
+}
+
+func (s *Server) completeLocked(upload *batchedUpload) {
+	upload.completed = true
+	if upload.kind == "object" {
+		s.recordBatchedObjectLocked(upload)
+	}
 }
 
 // recordBatchedObjectLocked makes the object's files visible to the object

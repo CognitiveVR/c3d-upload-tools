@@ -102,6 +102,7 @@ type Server struct {
 	limits        *uploadLimits
 	startFailures []jsonFailure
 	batchFailures []jsonFailure
+	holdFinish    int
 	dropParts     []string
 	batched       []*batchedUpload
 	starts        map[string]startRecord
