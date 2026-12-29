@@ -237,7 +237,8 @@ func sendBatch(ctx context.Context, client *gateway.Client, path string, query u
 				return answer, nil
 			}
 		}
-		if attempt == maxAttempts || ctx.Err() != nil || !(errors.Is(err, errFinishing) || gateway.IsRetryableBatchError(err)) {
+		retryable := errors.Is(err, errFinishing) || gateway.IsRetryableBatchError(err)
+		if attempt == maxAttempts || ctx.Err() != nil || !retryable {
 			return gateway.BatchAnswer{}, err
 		}
 		delay := client.RetryDelay(attempt, err)
