@@ -476,7 +476,7 @@ func singleURL(req uploadRequest, sceneID string, version int) string {
 func fingerprintOf(req uploadRequest, sceneID string) string {
 	files := slices.Clone(req.Files)
 	slices.SortFunc(files, func(a, b UploadFile) int { return strings.Compare(a.Path, b.Path) })
-	data, _ := json.Marshal(map[string]any{"target": req.Target, "sceneId": sceneID, "sceneName": req.SceneName, "files": files})
+	data, _ := json.Marshal(map[string]any{"target": req.Target, "sceneId": sceneID, "sceneName": req.SceneName, "scale": req.Scale, "sdkVersion": req.SDKVersion, "files": files})
 	return string(data)
 }
 

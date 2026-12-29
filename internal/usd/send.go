@@ -42,8 +42,9 @@ type keyedFile struct {
 }
 
 // IdempotencyKey identifies what a start asks for: the target, the scene
-// name, and each file's path, size and modification time, whatever order
-// the files are listed in. A repeated start after a lost answer or an
+// name, scale and sdkVersion (everything the gateway's fingerprint of the
+// request covers), and each file's path, size and modification time,
+// whatever order the files are listed in. A repeated start after a lost answer or an
 // interruption then continues the same upload instead of creating a second
 // scene or version, while a file edited in place, even to the same size,
 // gives a new key and a new upload.
@@ -54,10 +55,12 @@ func IdempotencyKey(req gateway.StartRequest, files []LocalFile) string {
 	}
 	sort.Slice(keyed, func(i, j int) bool { return keyed[i].Path < keyed[j].Path })
 	content, err := json.Marshal(struct {
-		Target    gateway.Target `json:"target"`
-		SceneName string         `json:"sceneName"`
-		Files     []keyedFile    `json:"files"`
-	}{req.Target, req.SceneName, keyed})
+		Target     gateway.Target `json:"target"`
+		SceneName  string         `json:"sceneName"`
+		Scale      float64        `json:"scale"`
+		SDKVersion string         `json:"sdkVersion"`
+		Files      []keyedFile    `json:"files"`
+	}{req.Target, req.SceneName, req.Scale, req.SDKVersion, keyed})
 	if err != nil {
 		panic(err)
 	}

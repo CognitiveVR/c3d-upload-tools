@@ -430,4 +430,16 @@ func TestIdempotencyKeyFollowsTheFilesNotTheirOrder(t *testing.T) {
 	if IdempotencyKey(other, []LocalFile{a, b}) == key {
 		t.Error("another target kept the key")
 	}
+	// the gateway's fingerprint covers these too, and a repeated key with
+	// another fingerprint is refused
+	other = req
+	other.Scale = 2
+	if IdempotencyKey(other, []LocalFile{a, b}) == key {
+		t.Error("another scale kept the key")
+	}
+	other = req
+	other.SDKVersion = "cli-go-v9.9.9"
+	if IdempotencyKey(other, []LocalFile{a, b}) == key {
+		t.Error("another sdkVersion kept the key")
+	}
 }
