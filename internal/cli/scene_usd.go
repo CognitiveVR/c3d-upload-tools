@@ -181,10 +181,14 @@ func usdUploadFailure(ctx context.Context, err error, uploadID string, fileCount
 	case errors.As(err, &batch):
 		var gerr *gateway.Error
 		if errors.As(err, &gerr) {
-			// the gateway's error with its code and findings, naming the batch
 			named := *gerr
-			named.Message = fmt.Sprintf("Batch %d of upload %s failed: %s", batch.Batch, batch.UploadID, gerr.Message)
+			named.Context = fmt.Sprintf("Batch %d of upload %s failed", batch.Batch, batch.UploadID)
 			return &named
+		}
+		var finishing *usd.FinishingError
+		if errors.As(err, &finishing) {
+			return &codedError{code: exitFailure, kind: "upload_finishing",
+				message: fmt.Sprintf("Every file of upload %s is stored, but the gateway was still finishing it after %s. Check the version in a few minutes; the upload is not sent again.", finishing.UploadID, finishing.Waited)}
 		}
 		return &codedError{code: exitFailure, kind: "error", message: batch.Error()}
 	}

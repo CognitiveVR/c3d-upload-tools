@@ -101,6 +101,9 @@ func report(rt *runtime, streams IO, args []string, err error) int {
 			fields.Code, fields.ErrorsTruncated = gerr.Code, gerr.FindingsTruncated
 			if gerr.Kind == gateway.FilesRejected {
 				message = gerr.Message
+				if gerr.Context != "" {
+					message = gerr.Context + ": " + message
+				}
 				for _, f := range gerr.Findings {
 					fields.Errors = append(fields.Errors, ui.ErrorDetail(f))
 				}

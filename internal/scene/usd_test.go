@@ -579,9 +579,63 @@ func TestUploadUSDBatchedResumesAfterAnInterruption(t *testing.T) {
 	}
 }
 
+func TestUploadUSDBatchedGivesUpOnAFinishThatNeverEnds(t *testing.T) {
+	fake := batchedFake(t)
+	fake.HoldFinish(100)
+	dir := copyTree(t, "scene-usd")
+	addLayers(t, dir, 2)
+	plan := finalizedUSD(t, dir, "Big Scene")
+	puts := 0
+	fake.OnRoute("PUT /v0/uploads/{sceneId}/{uploadId}/files", func() { puts++ })
+	result, err := UploadUSD(context.Background(), noSleepClient(t, fake), plan, "", 0, USDOptions{Parallel: 1}, nil, nil)
+	var finishing *usd.FinishingError
+	if !errors.As(err, &finishing) || finishing.UploadID != result.UploadID || result.UploadID == "" {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if puts < 10 || puts > 40 {
+		t.Errorf("%d PUTs", puts)
+	}
+	assertNoSettings(t, dir)
+}
+
+func TestSendBatchesStopsDispatchWhenAFinishNeverEnds(t *testing.T) {
+	fake := batchedFake(t)
+	dir := copyTree(t, "scene-usd")
+	addLayers(t, dir, 2)
+	plan := finalizedUSD(t, dir, "Big Scene")
+	client := noSleepClient(t, fake)
+	first, err := UploadUSD(context.Background(), client, plan, "", 0, USDOptions{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// every file is stored; the gateway answers finishing to each PUT, so
+	// the first batch gives up and the others must not be waited for
+	fake.HoldFinish(100)
+	fake.BatchedUploads()
+	path := "/uploads/" + first.SceneID + "/" + first.UploadID + "/files"
+	var batches [][]usd.LocalFile
+	for _, f := range plan.Local.Local.Files {
+		batches = append(batches, []usd.LocalFile{f})
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := usd.SendBatches(context.Background(), client, first.UploadID, path, url.Values{"version": {"1"}}, batches, 1, nil, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var finishing *usd.FinishingError
+		if !errors.As(err, &finishing) {
+			t.Errorf("err = %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("SendBatches did not return: dispatch waits for a worker that gave up")
+	}
+}
+
 func TestUploadUSDBatchedWaitsWhileTheGatewayFinishes(t *testing.T) {
 	fake := batchedFake(t)
-	fake.HoldFinishOnce()
+	fake.HoldFinish(1)
 	dir := copyTree(t, "scene-usd")
 	addLayers(t, dir, 2)
 	plan := finalizedUSD(t, dir, "Big Scene")

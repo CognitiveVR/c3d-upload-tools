@@ -151,13 +151,14 @@ func (s *Server) FailBatchOnce(status int, code string) {
 	s.batchFailures = append(s.batchFailures, jsonFailure{status: status, code: code})
 }
 
-// HoldFinishOnce answers the next batch that stores the last listed file
-// with finishing instead of completed, as the gateway does while another
-// request holds the finish; the PUT after that finds the upload completed.
-func (s *Server) HoldFinishOnce() {
+// HoldFinish answers the batch that stores the last listed file, and the
+// next n-1 PUTs after it, with finishing instead of completed, as the
+// gateway does while another request holds the finish; the PUT after those
+// finds the upload completed.
+func (s *Server) HoldFinish(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.holdFinish++
+	s.holdFinish += n
 }
 
 // DropPart makes the next single-request upload behave as if the part named
@@ -595,6 +596,13 @@ func (s *Server) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if upload == nil {
 		writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "Unknown upload '"+r.PathValue("uploadId")+"'.", nil, false, false)
+		return
+	}
+	if (upload.finishPending || upload.completed) && s.holdFinish > 0 {
+		s.holdFinish--
+		answer := batchAnswer(upload, len(rec.Parts))
+		answer["completed"], answer["finishing"] = false, true
+		writeJSON(w, answer)
 		return
 	}
 	if upload.finishPending {

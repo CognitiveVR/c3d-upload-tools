@@ -275,6 +275,18 @@ func TestSceneUploadUSDBatchFailureNamesTheUpload(t *testing.T) {
 	assertNoSettingsFile(t, dir)
 }
 
+func TestSceneUploadUSDBatchFailureWithoutAJSONBodyKeepsItsText(t *testing.T) {
+	fake := startFake(t)
+	fake.SetBatchedThresholds(2, 1<<30, 500<<20)
+	dir := usdDir(t, "scene-usd")
+	addUSDLayers(t, dir, "Props", 2)
+	fake.FailRoute("PUT /v0/uploads/{sceneId}/{uploadId}/files", http.StatusRequestEntityTooLarge, "", nil)
+	got := runCommand(t, "scene", "upload", "--scene-dir", dir, "--scene-name", "Big")
+	if got.code != 4 || !strings.Contains(got.stderr, "Batch 1 of upload ") || !strings.Contains(got.stderr, "size limit") {
+		t.Errorf("exit %d, stderr %q", got.code, got.stderr)
+	}
+}
+
 func TestSceneUploadUSDCheckOnAnUnknownSceneExitsThree(t *testing.T) {
 	startFake(t)
 	got := runCommand(t, "scene", "upload", "--scene-dir", usdDir(t, "scene-usd"), "--scene-id", "no-such-scene", "--check")

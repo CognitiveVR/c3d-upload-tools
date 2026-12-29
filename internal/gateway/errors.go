@@ -93,6 +93,9 @@ type Error struct {
 	Findings          []Finding
 	FindingsTruncated bool
 	RetryAfter        string
+	// Context names the request's place in a larger operation ("Batch 3 of
+	// upload X failed"); it is shown before the message.
+	Context string
 
 	method      string
 	path        string
@@ -250,6 +253,14 @@ func (e *Error) UserMessage() string {
 // MessageAndHint splits the user-facing text into what went wrong and what
 // to do about it; hint is empty when there is no advice.
 func (e *Error) MessageAndHint() (message, hint string) {
+	message, hint = e.messageAndHint()
+	if e.Context != "" {
+		message = e.Context + ": " + message
+	}
+	return message, hint
+}
+
+func (e *Error) messageAndHint() (message, hint string) {
 	switch e.Kind {
 	case KeyExpired:
 		return "Your developer API key has expired.", keyRotationSteps
@@ -376,8 +387,12 @@ func isSceneScoped(path string) bool {
 		return false
 	}
 	switch seg[0] {
-	case "scenes", "objects", "versions", "uploads":
+	case "scenes", "objects", "versions":
 		return true
+	case "uploads":
+		// the batch route names a scene; a start or validate names one in
+		// its body, which Client.sceneScoped reads
+		return len(seg) == 4 && seg[3] == "files"
 	}
 	return false
 }
