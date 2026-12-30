@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+	"strings"
 )
 
 // egoSlot is one element of the GET /scenes/{sceneId}/egos answer. Manifest
@@ -42,6 +43,10 @@ func (s *Server) uploadEgo(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	if problem := s.manifestProblem(recordedFrom(r)); problem != "" {
+		writeText(w, http.StatusBadRequest, problem)
+		return
+	}
 	slot := &egoSlot{Key: r.PathValue("key"), Files: []string{}, Manifest: json.RawMessage("null")}
 	for _, p := range recordedFrom(r).Parts {
 		if p.Filename == "" {
@@ -49,8 +54,11 @@ func (s *Server) uploadEgo(w http.ResponseWriter, r *http.Request) {
 		}
 		slot.Files = append(slot.Files, p.Filename)
 		ext := fileType(p.Filename)
-		if slot.Model == "" && (ext == "glb" || ext == "gltf") {
+		switch {
+		case slot.Model == "" && (ext == "glb" || ext == "gltf"):
 			slot.Model = p.Filename
+		case slot.Model == "" && isUSD(p.Filename) && !strings.Contains(p.Filename, "/"):
+			slot.Model = slot.Key + "." + ext
 		}
 		if p.Filename == "ego.json" && json.Valid(p.Body) {
 			slot.Manifest = json.RawMessage(p.Body)

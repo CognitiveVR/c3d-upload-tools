@@ -89,6 +89,7 @@ func report(rt *runtime, streams IO, args []string, err error) int {
 		}
 	}
 	code, kind, status, message, hint := exitFailure, "error", 0, err.Error(), ""
+	fields := ui.ErrorFields{}
 	var gerr *gateway.Error
 	var coded *codedError
 	var usage *usageError
@@ -97,6 +98,16 @@ func report(rt *runtime, streams IO, args []string, err error) int {
 		code, kind, status, message = gateway.ExitCode(err), gerr.Kind.String(), gerr.StatusCode, gerr.UserMessage()
 		if jsonMode {
 			message, hint = gerr.MessageAndHint()
+			fields.Code, fields.ErrorsTruncated = gerr.Code, gerr.FindingsTruncated
+			if gerr.Kind == gateway.FilesRejected {
+				message = gerr.Message
+				if gerr.Context != "" {
+					message = gerr.Context + ": " + message
+				}
+				for _, f := range gerr.Findings {
+					fields.Errors = append(fields.Errors, ui.ErrorDetail(f))
+				}
+			}
 		}
 	case errors.As(err, &coded):
 		code, kind, status, message = coded.code, coded.kind, coded.statusCode, coded.message
@@ -105,7 +116,8 @@ func report(rt *runtime, streams IO, args []string, err error) int {
 	}
 	switch {
 	case jsonMode:
-		log.ErrorRecord(kind, message, hint, status)
+		fields.Error, fields.Message, fields.Hint, fields.StatusCode = kind, message, hint, status
+		log.ErrorRecordFields(fields)
 	case log == nil:
 		_, _ = fmt.Fprintf(streams.Stderr, "%s: %s\n", binaryName, message)
 	default:

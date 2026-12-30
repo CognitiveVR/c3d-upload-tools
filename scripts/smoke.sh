@@ -84,6 +84,8 @@ if [ "$dry_run_only" -eq 1 ]; then
     "object upload box (glb)"
     "ego upload head (gltf + bin)"
     "ego upload controller_left (glb)"
+    "scene upload (OpenUSD scene as a new version)"
+    "object upload shield (OpenUSD)"
   )
   scene_id="00000000-0000-4000-8000-000000000000"
 else
@@ -102,6 +104,8 @@ else
     "ego list"
     "ego delete head"
     "ego delete controller_left"
+    "scene upload (OpenUSD scene as a new version)"
+    "object upload shield (OpenUSD)"
   )
   scene_id=""
 fi
@@ -151,6 +155,21 @@ check_dry_run() {
   done_step "(dry run: $request_path)"
 }
 
+# run_cli_usd <args...>: like run_cli, but a gateway without the OpenUSD
+# routes (404 on POST /uploads) skips the step instead of failing it.
+run_cli_usd() {
+  : >"$errfile"
+  if OUT=$("$CLI" "$@" --env "$env" --format json 2>"$errfile"); then
+    return 0
+  fi
+  if grep -q '"status_code":404' "$errfile" && grep -q '/uploads' "$errfile"; then
+    echo "skipped: ${steps[$step_index]} (the gateway on $env has no OpenUSD routes yet)"
+    step_index=$((step_index + 1))
+    return 1
+  fi
+  fail "exit code was not 0"
+}
+
 # Scene uploads write settings.json into the scene directory, so both scenes
 # are copies and testdata stays untouched.
 new_scene="$work/new-scene"
@@ -161,6 +180,9 @@ textured="$work/textured"
 mkdir "$textured"
 cp "$assets"/testdata/scene-gltf/* "$textured"/
 rm -f "$textured/settings.json"
+usd_scene="$work/usd-scene"
+cp -R "$assets/testdata/scene-usd" "$usd_scene"
+rm -f "$usd_scene/settings.json"
 
 scene_name="cli-smoke $(date -u +%Y%m%dT%H%M%SZ)"
 
@@ -176,6 +198,10 @@ if [ "$dry_run_only" -eq 1 ]; then
   run_cli ego upload --scene-id "$scene_id" --ego-dir "$assets/testdata/ego-head" --slot head --dry-run
   check_dry_run
   run_cli ego upload --scene-id "$scene_id" --ego-dir "$assets/testdata/ego-controller-glb" --slot controller_left --dry-run
+  check_dry_run
+  run_cli scene upload --scene-dir "$usd_scene" --scene-id "$scene_id" --dry-run
+  check_dry_run
+  run_cli object upload --scene-id "$scene_id" --object-dir "$assets/testdata/object-usd" --object-filename shield --dry-run
   check_dry_run
   echo "smoke: dry-run-only finished; nothing was sent"
   exit 0
@@ -263,6 +289,19 @@ done_step "deleted=true"
 run_cli ego delete --scene-id "$scene_id" --slot controller_left --yes
 [ "$(printf '%s' "$OUT" | jq -r '.deleted')" = "true" ] || fail "slot not deleted: $OUT"
 done_step "deleted=true"
+
+if run_cli_usd scene upload --scene-dir "$usd_scene" --scene-id "$scene_id"; then
+  version=$(field .versionNumber)
+  flow=$(field .flow)
+  done_step "scene=$scene_id version=$version flow=$flow"
+  if run_cli_usd object upload --scene-id "$scene_id" --object-dir "$assets/testdata/object-usd" --object-filename shield; then
+    object_id=$(field .objectId)
+    flow=$(field .flow)
+    done_step "object=$object_id flow=$flow version=$version"
+  fi
+else
+  step_index=$((step_index + 1))
+fi
 
 echo
 echo "smoke: all ${#steps[@]} steps passed on $env"

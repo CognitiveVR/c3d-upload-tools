@@ -30,14 +30,15 @@ internal/dotenv/      bash-compatible .env parser
 internal/gateway/     HTTP client, error mapping and exit codes, GET retry, multipart streaming
 internal/localfile/   regular-file checks (no symlinks) and multipart parts from disk
 internal/model/       model-file rule (glb vs gltf+bin), texture allow-list, glTF/GLB checks, size thresholds, SafeSegment
-internal/scene/       scene directory plan, settings.json, upload, version attribution
-internal/object/      object directory plan, upload, list
+internal/scene/       scene directory plan, settings.json, upload, version attribution; usd.go for the OpenUSD flow
+internal/object/      object directory plan, upload, list; usd.go for the OpenUSD flow
 internal/manifest/    manifest types, validation, merge, list-to-manifest reshape
-internal/ego/         ego file plan, client calls, wait for optimized
+internal/ego/         ego file plan, client calls, wait for optimized; usd.go for the OpenUSD flow
+internal/usd/         OpenUSD directory walk, the gateway's file-list and content rules, batching, start and batch sends with retries
 internal/ui/          stderr logger (text and JSON), progress, terminal detection, printable-text escaping
 internal/version/     build info and the sdkVersion string
 internal/fakegateway/ in-process httptest gateway for tests
-testdata/             small fixtures: scene-glb, scene-gltf, object-gltf, object-glb, ego-head, ego-controller-glb; the smoke test uses only these
+testdata/             small fixtures: scene-glb, scene-gltf, object-gltf, object-glb, ego-head, ego-controller-glb, scene-usd, scene-usdc, scene-usdz, object-usd, ego-usd; the smoke test uses only these
 scripts/              sign-macos.sh, release-notes.sh (changelog section for the release page), smoke.sh (live smoke test against dev or prod, needs a key for that environment)
 docs/                 migration-2.0.md, release-checklist.md
 ```
@@ -51,6 +52,7 @@ The release pipeline is `.goreleaser.yml` plus `.github/workflows/`. The plan an
 - **One sanitizer for path segments.** Every file name that enters a URL path or a multipart filename passes through `model.SafeSegment` first.
 - **Local first.** Every command runs its planning and validation before its first network call, and `--dry-run` returns before it. The API key is checked lazily, only when the first request is about to be made.
 - **Preflight.** Every command that names a scene calls `preflight` before any other request, so a later 401 with an empty body means "scene not accessible" (exit 3), not "bad key".
+- **The gateway picks the flow.** An OpenUSD upload always starts with `POST /uploads`; the CLI follows the `single` or `batched` answer and never decides by itself. `--dry-run` stays offline; `--check` is the networked check.
 - **Signals.** `main.go` owns the one signal handler (`signal.NotifyContext`); no other code installs one.
 - **Flags** are kebab-case; the root normalizer also accepts the legacy underscore spellings.
 - Units in identifiers and JSON are full words (`milliseconds`, `bytes`).

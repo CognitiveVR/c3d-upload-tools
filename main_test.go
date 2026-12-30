@@ -319,3 +319,26 @@ func TestEgoUploadDryRunAcrossTheProcessBoundary(t *testing.T) {
 		t.Errorf("%d requests, want 0", n)
 	}
 }
+
+func TestSceneUploadUSDAcrossTheProcessBoundary(t *testing.T) {
+	fake := fakegateway.New(t)
+	sceneDir := filepath.Join(t.TempDir(), "scene")
+	if err := os.CopyFS(sceneDir, os.DirFS(filepath.Join("testdata", "scene-usd"))); err != nil {
+		t.Fatal(err)
+	}
+	dir, env := authEnvironment(t, fake, fake.Key())
+	res := runCLIWith(t, dir, env, "scene", "upload", "--scene-dir", sceneDir, "--scene-name", "USD", "--dry-run")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "POST /uploads\n") || !strings.Contains(res.stdout, "file  Props/Shield.usda  ") {
+		t.Errorf("dry run: exit %d, stdout %q, stderr %q", res.exitCode, res.stdout, res.stderr)
+	}
+	if n := len(fake.Requests()); n != 0 {
+		t.Errorf("%d requests, want 0", n)
+	}
+	res = runCLIWith(t, dir, env, "scene", "upload", "--scene-dir", sceneDir, "--scene-name", "USD", "--format", "json")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, `"flow":"single"`) || !strings.Contains(res.stdout, `"format":"usd"`) {
+		t.Errorf("upload: exit %d, stdout %q, stderr %q", res.exitCode, res.stdout, res.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(sceneDir, "settings.json")); err != nil {
+		t.Errorf("settings.json: %v", err)
+	}
+}

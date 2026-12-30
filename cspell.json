@@ -28,6 +28,11 @@
         "Pavlovic",
         "pflag",
         "testdata",
+        "usda",
+        "usdc",
+        "usdz",
+        "OpenUSD",
+        "Idempotency",
         "virtualenv",
         "visualstudio",
         "xcrun"

@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/textproto"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -65,9 +66,26 @@ func partHeader(part Part) textproto.MIMEHeader {
 		contentType = "application/octet-stream"
 	}
 	header := textproto.MIMEHeader{}
-	header.Set("Content-Disposition", multipart.FileContentDisposition(part.Field, part.Filename))
+	if part.Filename == "" {
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"`, escapeQuotes(part.Field)))
+	} else {
+		header.Set("Content-Disposition", multipart.FileContentDisposition(part.Field, part.Filename))
+	}
 	header.Set("Content-Type", contentType)
 	return header
+}
+
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+
+func escapeQuotes(s string) string { return quoteEscaper.Replace(s) }
+
+// BytesPart is a part whose content is data, for a form field or a small
+// generated file. An empty filename makes it a plain form field.
+func BytesPart(field, filename, contentType string, data []byte) Part {
+	return Part{
+		Field: field, Filename: filename, ContentType: contentType, Size: int64(len(data)),
+		Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil },
+	}
 }
 
 // BodySent reports whether the final byte of the closing boundary has been

@@ -105,6 +105,12 @@ Every upload command accepts `--dry-run`, which validates the files and prints t
 cognitive3d-cli-upload scene upload --scene-dir ./my-scene --scene-name "My Scene" --dry-run
 ```
 
+Every upload command also accepts `--check`, which runs the local validation, then asks the gateway to check the file list without uploading anything. It cannot be combined with `--dry-run`:
+
+```bash
+cognitive3d-cli-upload scene upload --scene-dir ./my-scene --scene-name "My Scene" --check
+```
+
 Replace the screenshot of an existing version with `--file` (the latest version unless `--version` is given):
 
 ```bash
@@ -126,6 +132,7 @@ Other commands: `scene list`, `scene show`, `ego list`, `version` and `completio
 | `scene upload` | One `.glb` of any name, or `scene.gltf` plus `scene.bin`, named exactly so in lower case; `screenshot.png` (beside the model, else in `screenshot/`) | Textures (`.png`, `.jpg`, `.jpeg`, `.webp`), `settings.json` |
 | `object upload` | `<name>.glb`, or `<name>.gltf` plus `<name>.bin`; `cvr_object_thumbnail.png` | Textures (`.png`, `.jpg`, `.jpeg`, `.webp`) |
 | `ego upload` | The model and its `.bin` files | `.png`, `.jpg` and `.webp` images, one `ego.json` |
+| Any of the three, OpenUSD | One `.usd`, `.usda`, `.usdc` or `.usdz` at the top level, plus the scene's `screenshot.png` or the object's `cvr_object_thumbnail.png` | Every other file in the directory tree, at any depth: layers, textures, `ego.json` |
 
 `settings.json` is built in memory from the existing file and the scene name, sent with the upload, and written into the scene directory only after the upload succeeds. Its `sdkVersion` is `cli-go-v<version>`. Before sending anything, `scene upload` checks that it can create a file in the directory; if not, it exits 4 without starting the upload. On Windows a read-only `settings.json` blocks the upload the same way, because it cannot be replaced there; elsewhere it is replaced. A dry run skips that check and writes nothing. If the write still fails after the gateway accepted the upload, the CLI warns and carries on. A `settings.json` that is a link or not a regular file is refused, and a leading UTF-8 byte order mark in it is ignored.
 
@@ -134,6 +141,14 @@ Other commands: `scene list`, `scene show`, `ego list`, `version` and `completio
 The CLI warns about any file of 500 MB or more and about an upload of 2 GiB or more, and refuses an upload over 3 GiB, the gateway's limit per request. A large upload can legitimately take a long time because the gateway converts every file before it answers; there is no client-side response timeout unless you set `--timeout`.
 
 The model check refuses a `.gltf` that starts with a UTF-8 byte order mark, which glTF forbids, and a `.bin` shorter than the `byteLength` its `.gltf` declares. A `.bin` longer than its `byteLength` is a warning: the extra bytes are uploaded but unused. The JSON chunk of a `.glb` may be at most 64 MB.
+
+### OpenUSD assets
+
+A directory with a `.usd`, `.usda`, `.usdc` or `.usdz` file anywhere in it is uploaded as an OpenUSD asset: every file below the directory is sent, with its path relative to the directory, so layers in subdirectories keep their references. Exactly one USD file sits at the top level, the root; a `.glb`, `.gltf` or `.obj` beside it is refused. Hidden and system files are skipped, and links are skipped with a warning. The CLI checks the file list before the first request: at most 20,000 files, paths of at most 252 characters without `..`, `\`, a leading or trailing slash, control characters, `~ < > " ? # %` or characters outside Latin-1, no empty file, no two files whose names differ only by case, no `.gz` file, no top-level `conversion.json`, `conversion.log`, `settings.json`, `ego.json` or `cvr_object_thumbnail.png` in the list (the scene's `settings.json` and screenshot and the object's thumbnail are sent apart, and an ego's `ego.json` is listed as one of its files). It also reads each USD file's first bytes: a `.usda` starts with `#usda`, a `.usdc` with `PXR-USDC`, and a `.usdz` is a zip archive whose entries are stored uncompressed. Every problem is listed on stderr, with a code, and the command exits 4.
+
+The gateway decides how it takes the upload. A small asset goes in one request, as a glTF one does. A scene or object with more than 1,000 files, more than 1 GiB in all or one file over 500 MiB is uploaded in batches: the CLI starts the upload, sends the files in batches of the size the gateway recommends with `--parallel` batches in flight at once (3 by default), and the gateway converts the asset when the last file has arrived. The result then carries `uploadId` and `batches`, and `flow` says `single` or `batched`. A batched scene upload does not wait for the new version to appear; it sets the screenshot and writes `settings.json` once every file is stored. A batched object upload carries no thumbnail. Egocentric models are never batched. The 3 GiB limit per request does not apply to a batched upload.
+
+A batch the gateway could not take for the moment is sent again, honouring its `Retry-After`. When a batch is refused or the upload is interrupted, the error names the upload id; run the same command again with the files untouched and the gateway continues from what it stored. The CLI keys that continuation on each file's path, size and modification time, so a file edited since starts a fresh upload instead, and running the same command again after the upload completed exits 1 with `upload_already_completed`, as nothing would be sent. A file list the gateway refuses comes back as exit 4 with one line per problem, and as `errors` in the JSON error record with the gateway's `code`.
 
 ## Configuration
 
@@ -171,7 +186,7 @@ Flags also accept the old underscore spellings, so `--scene_dir` and `--dry_run`
 
 stdout carries only the result of the command. Logs, warnings and errors go to stderr as `[YYYY-MM-DD HH:MM:SS] [LEVEL] message`, so output can be piped safely. `--verbose` adds debug lines and `--quiet` hides informational ones.
 
-With `--format json`, a command prints exactly one JSON object or array on stdout, and stderr carries one JSON record per line. An error record looks like `{"level":"error","message":"...","error":"<code>","hint":"...","status_code":401}`; `hint` holds the steps to fix it or the command to check with, and is left out when there is none.
+With `--format json`, a command prints exactly one JSON object or array on stdout, and stderr carries one JSON record per line. An error record looks like `{"level":"error","message":"...","error":"<code>","hint":"...","status_code":401}`; `hint` holds the steps to fix it or the command to check with, and is left out when there is none. When the gateway answers a JSON error, the record also carries its `code` (for example `INVALID_FILES`) and, for a refused file list, `errors`, one object with `code`, `path` and `message` per problem, and `errors_truncated` when the gateway listed only the first of them.
 
 | Code | Meaning |
 | --- | --- |
@@ -179,7 +194,7 @@ With `--format json`, a command prints exactly one JSON object or array on stdou
 | 1 | General failure: server error, network error, interrupted upload, ambiguous scene version. |
 | 2 | Authentication failure: invalid or expired key, or 403. |
 | 3 | Not found: the scene or resource does not exist or is outside the key's project. |
-| 4 | Validation or usage error: no API key configured, bad flags, a missing file, a model that fails the checks, an upload over 3 GiB. |
+| 4 | Validation or usage error: no API key configured, bad flags, a missing file, a model that fails the checks, an upload over 3 GiB, a file list the gateway refuses. |
 
 `--timeout <duration>` (for example `--timeout 2h`) bounds a whole command; a negative value is a usage error. Ctrl-C cancels it cleanly.
 
@@ -191,7 +206,7 @@ Objects, manifests and egos belong to a version. After a new version, upload the
 
 ## Egocentric models
 
-`ego upload` fills one slot (`head`, `controller_left`, `controller_right` or a custom key) from a directory of a model, its `.png`, `.jpg` and `.webp` images and an optional `ego.json`. `ego list` shows each slot with its file count and whether it is optimized, and `ego delete` empties a slot so session replay falls back to the bundled model.
+`ego upload` fills one slot (`head`, `controller_left`, `controller_right` or a custom key) from a directory of a model, its `.png`, `.jpg` and `.webp` images and an optional `ego.json`. An OpenUSD model is sent with its whole directory tree, and the gateway stores its root as `<slot>.<extension>`. `ego list` shows each slot with its file count and whether it is optimized, and `ego delete` empties a slot so session replay falls back to the bundled model.
 
 `--wait` polls every 5 seconds for up to 120 seconds and reports whether the gateway marked the model optimized. Running out of time is not an error: small models may never be marked optimized, so a `false` answer is normal for them. `--timeout` bounds the whole command, including the wait, so a long `--wait` needs a longer `--timeout` or none. The 120 seconds also bound each poll and its retries. When a poll fails, or `--timeout` or Ctrl-C cuts the wait short, the model is already uploaded: the command prints the upload result, exits 1 with a message that starts "The model was uploaded; checking optimization failed", and names `ego list --scene-id <id>` to check on it.
 

@@ -27,6 +27,15 @@ type Result struct {
 	VersionID          int64  `json:"versionId,omitempty"`
 	CandidateVersions  []int  `json:"candidateVersions,omitempty"`
 	ConcurrentVersions bool   `json:"concurrentVersions,omitempty"`
+
+	// The fields below are set for an OpenUSD upload: how the gateway took
+	// it, the upload id of a batched one, and how many files and batches.
+	Flow             string `json:"flow,omitempty"`
+	Format           string `json:"format,omitempty"`
+	UploadID         string `json:"uploadId,omitempty"`
+	FileCount        int    `json:"fileCount,omitempty"`
+	Batches          int    `json:"batches,omitempty"`
+	ScreenshotFailed bool   `json:"screenshotFailed,omitempty"`
 }
 
 // UploadPath is the route that creates a scene (sceneID empty) or a new
@@ -55,18 +64,24 @@ func Upload(ctx context.Context, client *gateway.Client, plan *UploadPlan, scene
 		return Result{}, err
 	}
 	progress.Done()
+	return accepted(ctx, client, resp, Result{SceneID: sceneID, Created: sceneID == ""}, plan.Local.Dir, plan.SettingsBytes, previousLatest, log)
+}
 
-	result := Result{SceneID: sceneID, Created: sceneID == ""}
+// accepted finishes a single-request scene upload the gateway accepted: the
+// new scene's id is read from resp, settings.json is written into dir, and
+// the new version is waited for.
+func accepted(ctx context.Context, client *gateway.Client, resp *gateway.Response, result Result, dir string, settingsBytes []byte, previousLatest int, log *ui.Logger) (Result, error) {
 	if result.Created {
 		id := strings.TrimSpace(string(resp.Body))
 		if !createdSceneID.MatchString(id) {
-			return Result{Created: true}, fmt.Errorf("the gateway accepted the new scene but answered with an unusable scene id %q", id)
+			result.SceneID = ""
+			return result, fmt.Errorf("the gateway accepted the new scene but answered with an unusable scene id %q", id)
 		}
 		result.SceneID = id
 	}
-	if err := WriteSettings(plan.Local.Dir, plan.SettingsBytes); err != nil {
+	if err := WriteSettings(dir, settingsBytes); err != nil {
 		log.Warn("The gateway accepted the upload as scene %s, but settings.json could not be written to %s: %v",
-			result.SceneID, plan.Local.Dir, err)
+			result.SceneID, dir, err)
 	}
 	log.Info("Uploaded to scene %s; waiting for the new version to appear", result.SceneID)
 

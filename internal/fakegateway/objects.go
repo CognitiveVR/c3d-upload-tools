@@ -90,6 +90,10 @@ func fileType(name string) string {
 // mesh; a known scene gets 200 with an empty body, an unknown one 401.
 func (s *Server) uploadObject(w http.ResponseWriter, r *http.Request) {
 	rec := recordedFrom(r)
+	if problem := s.manifestProblem(rec); problem != "" {
+		writeText(w, http.StatusBadRequest, problem)
+		return
+	}
 	s.mu.Lock()
 	known := s.findSceneLocked(r.PathValue("sceneId")) != nil
 	if known {

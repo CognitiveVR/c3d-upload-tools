@@ -97,6 +97,15 @@ type Server struct {
 	optimizeAfter map[slotKey]int
 	routeFailures map[string]failure
 	routeHooks    map[string][]func()
+
+	thresholds    batchedThresholds
+	limits        *uploadLimits
+	startFailures []jsonFailure
+	batchFailures []jsonFailure
+	holdFinish    int
+	dropParts     []string
+	batched       []*batchedUpload
+	starts        map[string]startRecord
 }
 
 // pendingVersions are versions a POST adds, left out of the next polls GET
@@ -127,6 +136,9 @@ func (s *Server) routes() []route {
 		{"POST /v0/objects/{sceneId}/{meshName}", acceptExpired, s.uploadObject},
 		{"POST /v0/objects/{sceneId}", acceptExpired, s.uploadManifest},
 		{"GET /v0/versions/{versionId}/objects", acceptExpired, s.listObjects},
+		{"POST /v0/uploads", rejectExpired, s.startUpload},
+		{"POST /v0/uploads/validate", rejectExpired, s.validateUpload},
+		{"PUT /v0/uploads/{sceneId}/{uploadId}/files", acceptExpired, s.uploadBatch},
 		{"/", acceptExpired, s.empty},
 	}
 }
@@ -486,7 +498,11 @@ func (s *Server) getScene(w http.ResponseWriter, r *http.Request) {
 
 // createScene answers 201 with the new scene id as plain text and registers
 // the scene with version 1.
-func (s *Server) createScene(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) createScene(w http.ResponseWriter, r *http.Request) {
+	if problem := s.manifestProblem(recordedFrom(r)); problem != "" {
+		writeText(w, http.StatusBadRequest, problem)
+		return
+	}
 	id := newSceneID()
 	s.mu.Lock()
 	s.scenes = append(s.scenes, Scene{ID: id, SDKFacingID: id, Versions: []Version{s.newVersionLocked(1)}})
@@ -497,6 +513,10 @@ func (s *Server) createScene(w http.ResponseWriter, _ *http.Request) {
 // addVersion answers 201 with an empty body; an unknown scene gets 401 with
 // an empty body, as GET does.
 func (s *Server) addVersion(w http.ResponseWriter, r *http.Request) {
+	if problem := s.manifestProblem(recordedFrom(r)); problem != "" {
+		writeText(w, http.StatusBadRequest, problem)
+		return
+	}
 	id := r.PathValue("sceneId")
 	s.mu.Lock()
 	scene := s.findSceneLocked(id)
@@ -537,9 +557,11 @@ func (s *Server) replaceScreenshot(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// findSceneLocked finds a scene by the id the gateway stores it under or by
+// its SDK-facing id, as the gateway's key check accepts both.
 func (s *Server) findSceneLocked(id string) *Scene {
 	for i := range s.scenes {
-		if s.scenes[i].ID == id {
+		if s.scenes[i].ID == id || (s.scenes[i].SDKFacingID != "" && s.scenes[i].SDKFacingID == id) {
 			return &s.scenes[i]
 		}
 	}

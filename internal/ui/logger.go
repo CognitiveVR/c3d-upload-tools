@@ -72,21 +72,51 @@ func (l *Logger) log(lv level, format string, args []any) {
 }
 
 type jsonRecord struct {
-	Level      string `json:"level"`
-	Message    string `json:"message"`
-	Error      string `json:"error,omitempty"`
-	Hint       string `json:"hint,omitempty"`
-	StatusCode int    `json:"status_code,omitempty"`
+	Level           string        `json:"level"`
+	Message         string        `json:"message"`
+	Error           string        `json:"error,omitempty"`
+	Hint            string        `json:"hint,omitempty"`
+	StatusCode      int           `json:"status_code,omitempty"`
+	Code            string        `json:"code,omitempty"`
+	Errors          []ErrorDetail `json:"errors,omitempty"`
+	ErrorsTruncated bool          `json:"errors_truncated,omitempty"`
+}
+
+// ErrorDetail is one problem the gateway named, with the file it is about.
+type ErrorDetail struct {
+	Code    string `json:"code"`
+	Path    string `json:"path,omitempty"`
+	Message string `json:"message"`
+}
+
+// ErrorFields is everything an error record may carry: Error is the CLI's
+// kind, Code the gateway's own code, Errors its per-file findings.
+type ErrorFields struct {
+	Error           string
+	Message         string
+	Hint            string
+	StatusCode      int
+	Code            string
+	Errors          []ErrorDetail
+	ErrorsTruncated bool
 }
 
 // ErrorRecord logs an error with a machine-readable code, an optional hint and
 // an optional HTTP status code (zero means none).
 func (l *Logger) ErrorRecord(code, message, hint string, statusCode int) {
-	text := message
-	if hint != "" {
-		text = fmt.Sprintf("%s (hint: %s)", message, hint)
+	l.ErrorRecordFields(ErrorFields{Error: code, Message: message, Hint: hint, StatusCode: statusCode})
+}
+
+// ErrorRecordFields is ErrorRecord with the gateway's code and findings.
+func (l *Logger) ErrorRecordFields(f ErrorFields) {
+	text := f.Message
+	if f.Hint != "" {
+		text = fmt.Sprintf("%s (hint: %s)", f.Message, f.Hint)
 	}
-	l.emit(levelError, text, &jsonRecord{Error: code, Message: message, Hint: hint, StatusCode: statusCode})
+	l.emit(levelError, text, &jsonRecord{
+		Error: f.Error, Message: f.Message, Hint: f.Hint, StatusCode: f.StatusCode,
+		Code: f.Code, Errors: f.Errors, ErrorsTruncated: f.ErrorsTruncated,
+	})
 }
 
 func (l *Logger) emit(lv level, text string, rec *jsonRecord) {

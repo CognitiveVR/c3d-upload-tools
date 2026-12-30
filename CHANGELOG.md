@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- OpenUSD assets: `scene upload`, `object upload` and `ego upload` take a directory holding a
+  `.usd`, `.usda`, `.usdc` or `.usdz` root and send every file below it with its relative path. The
+  file list is checked locally against the gateway's rules before the first request, and the USD
+  files' headers are read.
+- The gateway chooses how an OpenUSD asset is taken: in one request, or in batches for a large scene
+  or object. `--parallel` sets how many batches are in flight at once (3 by default). A batch the
+  gateway could not take is retried, and a refused or interrupted batched upload names its upload id
+  so the same command can continue it.
+- `--check` on every upload command runs the local validation and then the gateway's own check of
+  the file list, without uploading anything.
+- JSON error records carry the gateway's `code`, and `errors` with one entry per refused file.
+- The result of `scene upload`, `object upload` and `ego upload` reports `flow` and `format` for an
+  OpenUSD asset, plus `uploadId`, `fileCount` and `batches` for a batched one.
+
 ### Changed
 
 - The GitHub release page shows the install lines and the changelog section for the tag instead of
